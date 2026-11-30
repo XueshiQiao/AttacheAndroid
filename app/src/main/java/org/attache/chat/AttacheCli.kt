@@ -18,8 +18,8 @@
 package org.attache.chat
 
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import org.attache.tmux.TmuxCommandError
 import org.attache.tmux.TmuxControl
@@ -587,6 +587,16 @@ object AttacheCli {
             "note" -> ChatItem.Note(key, o.optString("text"))
 
             else -> null
+        }
+    }
+
+    /** `{"t":"plan","steps":[{"title","status"}]}`; an untitled step is dropped. */
+    fun plan(o: JSONObject): List<PlanStep> {
+        val steps = o.optJSONArray("steps") ?: return emptyList()
+        return (0 until steps.length()).mapNotNull { i ->
+            val step = steps.optJSONObject(i) ?: return@mapNotNull null
+            val title = step.optString("title").trim()
+            if (title.isEmpty()) null else PlanStep(title, step.optString("status", "pending"))
         }
     }
 

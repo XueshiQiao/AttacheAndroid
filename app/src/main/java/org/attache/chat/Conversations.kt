@@ -43,6 +43,8 @@ data class ConversationView(
     /** The file offset the rows start at; history lies above it. */
     val historyStart: Long? = null,
     val state: TranscriptStatus = TranscriptStatus.LOADING,
+    /** The running turn's plan; shown only while the agent works. */
+    val plan: List<PlanStep> = emptyList(),
 )
 
 /**
@@ -112,6 +114,7 @@ class LiveConversation internal constructor(
     // (see [AttacheCli.splice]). On the lane only.
     private var items: List<ChatItem?> = emptyList()
     private var status: AgentStatus? = null
+    private var plan: List<PlanStep> = emptyList()
     private var start: Long? = null
 
     /** Set to read from further back on the next follow (earlier history). */
@@ -182,6 +185,14 @@ class LiveConversation internal constructor(
                             status = AttacheCli.status(event)
                             if (!fresh) publish()
                         }
+
+                        "plan" -> {
+                            val next = AttacheCli.plan(event)
+                            if (next != plan) {
+                                plan = next
+                                if (!fresh) publish()
+                            }
+                        }
                     }
                 }
             }
@@ -194,7 +205,7 @@ class LiveConversation internal constructor(
     }
 
     private fun publish() {
-        _view.value = ConversationView(items.filterNotNull(), status, start, TranscriptStatus.LIVE)
+        _view.value = ConversationView(items.filterNotNull(), status, start, TranscriptStatus.LIVE, plan)
     }
 
     /**

@@ -25,3 +25,14 @@ data class AgentActivity(
     /** What is in the brackets, minus the key hint; null when there is none. */
     val detail: String?,
 )
+
+/** One step of the plan an agent keeps while a turn runs, as attache-cli
+ * sends it (`follow`'s `plan`, 0.3.26): agy's `update_steps`. agy draws
+ * them under its spinner cut to the pane's width and to six rows; these
+ * are whole. */
+data class PlanStep(
+    val title: String,
+    /** The agent's own word: `pending`, `in_progress`, `done`, `skipped`,
+     * `failed`. */
+    val status: String,
+)

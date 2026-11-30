@@ -123,6 +123,9 @@ data class AgentChatUiState(
     val notice: String? = null,
     /** Claude's live status line while it works; null when unreadable. */
     val activity: AgentActivity? = null,
+    /** The running turn's plan (agy's `update_steps`); drawn under the
+     * working line while the agent works. */
+    val plan: List<PlanStep> = emptyList(),
     val loadingEarlier: Boolean = false,
     /** What is on screen while Claude has a panel or picker open over its
      * input box, after `/usage`, `/model` and the like; null when none. */
@@ -789,6 +792,7 @@ class AgentChatViewModel @Inject constructor(
                 items = items,
                 transcript = view.state,
                 earlierNotLoaded = (view.historyStart ?: 0L) > 0L,
+                plan = view.plan,
                 // A sent message is confirmed once the agent has written it
                 // down; until then its bubble stays marked as unconfirmed.
                 pending = s.pending.filterNot { PendingMessages.confirmed(it, items) },

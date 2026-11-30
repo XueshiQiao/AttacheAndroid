@@ -493,7 +493,7 @@ fun AgentChatScreen(
                     )
                 }
                 if (state.agent?.phase == AgentPhase.WORKING && !state.agentExited) {
-                    WorkingBar(state.activity, sinceEpochSec = state.agent?.sinceEpochSec)
+                    WorkingBar(state.activity, sinceEpochSec = state.agent?.sinceEpochSec, plan = state.plan)
                 }
                 state.panel?.let { panel ->
                     PanelDock(panel, onKey = viewModel::panelKey)
@@ -1586,7 +1586,7 @@ private fun EarlierRow(loading: Boolean, loadedCount: Int, onLoad: () -> Unit) {
  * work, and for how long by its own clock.
  */
 @Composable
-internal fun WorkingBar(activity: AgentActivity?, sinceEpochSec: Long?) {
+internal fun WorkingBar(activity: AgentActivity?, sinceEpochSec: Long?, plan: List<PlanStep> = emptyList()) {
     val transition = rememberInfiniteTransition(label = "spinner")
     val frame by transition.animateValue(
         initialValue = 0,
@@ -1627,7 +1627,10 @@ internal fun WorkingBar(activity: AgentActivity?, sinceEpochSec: Long?) {
             style = MaterialTheme.typography.labelLarge,
             fontWeight = FontWeight.SemiBold,
             color = MaterialTheme.colorScheme.primary,
-            modifier = Modifier.alpha(pulse),
+            // agy's verb is often its thinking summary, a sentence long.
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.alpha(pulse).weight(1f, fill = false),
         )
         detail?.let {
             Spacer(Modifier.width(8.dp))
@@ -1638,6 +1641,47 @@ internal fun WorkingBar(activity: AgentActivity?, sinceEpochSec: Long?) {
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
+        }
+    }
+    if (plan.isNotEmpty()) PlanSteps(plan)
+}
+
+/**
+ * The plan under the working line, a step a row the way agy draws it: ✓ done,
+ * ● the one it is on, ○ still to come. Each title whole, wrapped if need be,
+ * where agy cuts it to the pane's width.
+ */
+@Composable
+private fun PlanSteps(plan: List<PlanStep>) {
+    val colors = MaterialTheme.colorScheme
+    Column(
+        verticalArrangement = Arrangement.spacedBy(2.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 36.dp, end = 18.dp, bottom = 4.dp),
+    ) {
+        for (step in plan) {
+            val (glyph, mark) = when (step.status) {
+                "done" -> "✓" to Color(0xFF3FB950)
+                "in_progress" -> "●" to colors.primary
+                "failed" -> "✗" to colors.error
+                "skipped" -> "–" to colors.outline
+                else -> "○" to colors.outline
+            }
+            Row(verticalAlignment = Alignment.Top) {
+                Text(
+                    glyph,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = mark,
+                    modifier = Modifier.width(18.dp),
+                )
+                Text(
+                    step.title,
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = if (step.status == "in_progress") FontWeight.SemiBold else FontWeight.Normal,
+                    color = if (step.status == "in_progress") colors.onSurface else colors.onSurfaceVariant,
+                )
+            }
         }
     }
 }
