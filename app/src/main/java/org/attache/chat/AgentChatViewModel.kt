@@ -292,7 +292,9 @@ class AgentChatViewModel @Inject constructor(
      * keys, and a sentence would answer a question nobody read.
      */
     fun send(text: String) {
-        val words = text.replace(Regex("[\\r\\n]+"), " ").trim()
+        // The lines go as they were written: attache-cli pastes them, and a
+        // pasted newline is a new line in the agent's box, not a send.
+        val words = text.replace("\r\n", "\n").trim()
         val tmux = control ?: return
         val state = _uiState.value
         if (state.images.any { it.remotePath == null }) {
