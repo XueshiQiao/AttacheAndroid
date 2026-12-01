@@ -214,6 +214,10 @@ internal suspend fun followUsage(
 
 private const val USAGE_RETRY_MS = 30_000L
 
+/** How old the numbers may be, with the Mac app not running, before the
+ * card says so: two of the TUI's five-minute rounds. */
+private const val STILL_REFRESHED_SECONDS = 600L
+
 /** Each provider's own colour, as on the desktop rail; Grok's light stone
  * turns to a slate on a light sheet, where it would not show. */
 @Composable
@@ -235,7 +239,9 @@ private fun providerColor(provider: String): Color = when (provider) {
  *
  * Usage is the one thing the phone may depend on the Mac desktop app for
  * (the owner's rule, 2026-11-08), so [desktop] `not_running` is said here
- * plainly: beside the last numbers, or alone when there are none.
+ * plainly: beside the last numbers, or alone when there are none. Not while
+ * the numbers are still young, though: the TUI on the Mac refreshes the same
+ * cache, and then nothing is missing (2026-12-01).
  *
  * [expanded] is held by the drawer, because a drag on the list above folds
  * the card too (the owner's call, 2026-11-09).
@@ -249,8 +255,7 @@ fun UsageSection(
     modifier: Modifier = Modifier,
 ) {
     val shown = shownProviders(usage)
-    val appMissing = desktop == "not_running"
-    if (shown.isEmpty() && !appMissing) return
+    if (shown.isEmpty() && desktop != "not_running") return
     val nowSec by produceState(System.currentTimeMillis() / 1000) {
         // The countdowns are whole minutes, but the heading's age counts
         // seconds while it is under a minute.
@@ -263,6 +268,12 @@ fun UsageSection(
     // The oldest of the providers' times: "2m ago" then holds for every
     // number on the card, not just the freshest one.
     val updated = shown.mapNotNull { it.storedAt }.minOrNull()
+    // The Mac app is not the only one refreshing: the TUI on the Mac does
+    // too (attache-tui, at most every five minutes while it has the focus),
+    // into the same cache. So a missing app is news only once the numbers
+    // have stopped moving — ten minutes leaves room for one missed round.
+    val appMissing = desktop == "not_running" &&
+        (updated == null || nowSec - updated > STILL_REFRESHED_SECONDS)
     Surface(
         shape = RoundedCornerShape(20.dp),
         color = MaterialTheme.colorScheme.surfaceContainerHighest,
