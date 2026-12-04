@@ -56,8 +56,8 @@ class AttacheCliTest {
         assertEquals("@4", a.windowId)
         assertEquals(AgentPhase.WORKING, a.phase)
         assertEquals(1793930260L, a.sinceEpochSec)
-        // Claude's marker glyph taken off the title it gives the task.
-        assertEquals("Herdr 手机端通信与显示", a.title)
+        // An attache-cli from before `topic` names the agent by its kind.
+        assertEquals("Claude", a.title)
         assertEquals("c94cb7d8", a.conversation)
         assertTrue(a.transcriptPath!!.endsWith("c94cb7d8.jsonl"))
         assertNull(a.model)
@@ -72,20 +72,39 @@ class AttacheCliTest {
         assertEquals(AgentPhase.IDLE, phase("unknown"))
     }
 
+    /** The name every client draws (attache-cli's README, "A window's
+     * name"): the person's name, else attache-cli's `topic`, else its `label`.
+     * Nothing here reads meaning into the raw title any more. */
     @Test
-    fun aTitleThatSaysNothingAboutTheWorkGivesWayToTheWindow() {
-        fun title(raw: String, command: String = "agy") = AttacheCli.parseAgents(
-            listOf(
-                agent {
-                    put("title", raw)
-                    put("command", command)
-                },
-            ),
-        ).single().title
-        assertEquals("attache", title("agy --dangerously-skip-permissions"))
-        assertEquals("attache", title("joey@Xueshis-MacBook-Pro:~/Code/Attache"))
-        assertEquals("attache", title("Claude Code", command = "2.1.311"))
-        assertEquals("attache", title("Xueshis-MacBook-Pro.local"))
+    fun anAgentIsNamedByTheRuleEveryClientFollows() {
+        fun title(fill: JSONObject.() -> Unit) = AttacheCli.parseAgents(listOf(agent(fill))).single().title
+        assertEquals("部署脚本", title {
+            put("name", "部署脚本")
+            put("topic", "Herdr 手机端通信与显示")
+        })
+        assertEquals("Fix the rail", title { put("topic", "Fix the rail") })
+        assertEquals("Claude", title {
+            put("topic", JSONObject.NULL)
+            put("label", "Claude")
+        })
+        // Never the tmux window name, never the raw title.
+        assertEquals("Antigravity", title {
+            put("kind", "agy")
+            put("title", "agy --dangerously-skip-permissions")
+        })
+        assertEquals("Codex", title {
+            put("kind", "codex")
+            put("title", "user@host:~/Code/Attache")
+        })
+    }
+
+    @Test
+    fun aWindowIsNamedByTheSameRule() {
+        val agent = AttacheCli.parseAgents(listOf(agent { put("topic", "Fix the rail") })).single()
+        assertEquals("名字", WindowName.heading("名字", agent, "2.1.311", "attache"))
+        assertEquals("Fix the rail", WindowName.heading(null, agent, "2.1.311", "attache"))
+        assertEquals("zsh", WindowName.heading(null, null, "zsh", "attache"))
+        assertEquals("attache", WindowName.heading(null, null, "", "attache"))
     }
 
     @Test

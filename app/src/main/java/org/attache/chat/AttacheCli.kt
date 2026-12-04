@@ -519,13 +519,16 @@ object AttacheCli {
         // A renamed pane's title is the person's, shown as it is, not
         // cleaned as an agent's own title would be.
         val name = o.optStringOrNull("name")?.trim()?.ifEmpty { null }
+        val topic = o.optStringOrNull("topic")?.trim()?.ifEmpty { null }
+        val kind = o.optString("kind")
+        val label = o.optStringOrNull("label")?.trim()?.ifEmpty { null } ?: WindowName.label(kind)
         AgentPane(
             paneId = pane,
             sessionName = o.optString("session"),
             windowId = o.optString("window"),
             windowName = windowName,
             path = o.optString("path"),
-            kind = o.optString("kind"),
+            kind = kind,
             phase = when (o.optString("state")) {
                 "working" -> AgentPhase.WORKING
                 "needs_you" -> AgentPhase.NEEDS_YOU
@@ -533,11 +536,13 @@ object AttacheCli {
                 else -> AgentPhase.IDLE
             },
             sinceEpochSec = o.optLongOrNull("since"),
-            title = name ?: AgentPanes.cleanTitle(o.optString("title"), command = o.optString("command"), fallback = windowName),
+            title = name ?: topic ?: label,
             transcriptPath = o.optStringOrNull("transcript"),
             model = o.optStringOrNull("model"),
             conversation = o.optStringOrNull("conversation"),
             name = name,
+            topic = topic,
+            label = label,
         )
     }.sortedWith(compareBy<AgentPane>({ it.phase.ordinal }, { -(it.sinceEpochSec ?: 0L) }))
 

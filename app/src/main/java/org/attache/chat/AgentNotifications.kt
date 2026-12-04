@@ -235,7 +235,7 @@ class AgentWatcher(
                                 continue
                             }
                             if (event.optString("t") != "agents") continue
-                            onAgents(host, hostName, event)
+                            onAgents(host, hostName, event, tmux)
                         }
                     }
                 } catch (e: CancellationException) {
@@ -252,9 +252,11 @@ class AgentWatcher(
         }
     }
 
-    private fun onAgents(host: UUID, hostName: String, event: JSONObject) {
+    private fun onAgents(host: UUID, hostName: String, event: JSONObject, tmux: TmuxControl) {
         val agents = AttacheCli.agentsEvent(event)
         AgentDirectory.put(host, agents)
+        // Terminal mode names its windows by the same rule as the chat list.
+        tmux.noteAgents(agents)
         val rows = event.optJSONArray("agents")
         val unknown = (0 until (rows?.length() ?: 0)).mapNotNull { i ->
             rows?.optJSONObject(i)?.takeIf { it.optString("state") == "unknown" }?.optString("pane")

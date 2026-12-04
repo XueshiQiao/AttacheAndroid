@@ -1769,12 +1769,15 @@ fun TmuxRecentWindowsPopover(
                             .combinedClickable(
                                 onClick = { selectItem(item) },
                                 onLongClick = {
-                                    renamingWindow = TmuxWindow(
-                                        id = item.windowId,
-                                        index = item.windowIndex,
-                                        name = item.windowName,
-                                        active = isCurrent,
-                                    )
+                                    renamingWindow = control.state.value.sessions
+                                        .flatMap { it.windows }
+                                        .firstOrNull { it.id == item.windowId }
+                                        ?: TmuxWindow(
+                                            id = item.windowId,
+                                            index = item.windowIndex,
+                                            name = item.windowName,
+                                            active = isCurrent,
+                                        )
                                 },
                             )
                             .padding(horizontal = 13.dp, vertical = 10.dp)

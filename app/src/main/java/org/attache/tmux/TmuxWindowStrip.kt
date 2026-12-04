@@ -127,7 +127,11 @@ fun TmuxRenameWindowDialog(
                 enabled = fieldValue.text.trim().isNotEmpty(),
                 onClick = {
                     val trimmed = fieldValue.text.trim()
-                    if (trimmed.isNotEmpty()) {
+                    // Unchanged: renaming would only stop the agent ever
+                    // retitling the pane.
+                    if (trimmed == window.name) {
+                        onDismiss()
+                    } else if (trimmed.isNotEmpty()) {
                         onConfirm(trimmed)
                     }
                 },
@@ -137,8 +141,19 @@ fun TmuxRenameWindowDialog(
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text("取消")
+            Row {
+                // A blank name gives the title back to the program in the pane.
+                if (window.renamed) {
+                    TextButton(
+                        onClick = { onConfirm("") },
+                        modifier = Modifier.testTag("tmuxRenameWindowReset"),
+                    ) {
+                        Text("还原")
+                    }
+                }
+                TextButton(onClick = onDismiss) {
+                    Text("取消")
+                }
             }
         },
     )

@@ -117,7 +117,21 @@ object TmuxTrial {
     fun attachCommand(t: Target) = "export $PATH_SETUP; exec tmux ${t.socketArg}new-session -A -s '${t.session}'"
 }
 
-data class TmuxWindow(val id: String, val index: Int, val name: String, val active: Boolean)
+/** [name] is what every client calls the window ([org.attache.chat.WindowName]):
+ * the name a person gave its pane, its agent's topic or label, or the program
+ * running. [tmuxName] is tmux's `window_name`, which is not shown. */
+data class TmuxWindow(
+    val id: String,
+    val index: Int,
+    val name: String,
+    val active: Boolean,
+    val tmuxName: String = name,
+    /** The active pane, and the program running in it. */
+    val paneId: String = "",
+    val command: String = "",
+    /** A person named the pane this window is named after. */
+    val renamed: Boolean = false,
+)
 
 /** What [TmuxControl.tagRevisions] last heard; [heard] counts the reports, so
  * a report that repeats a value still reads as one more. */
@@ -324,6 +338,12 @@ class TmuxControl(
 
     private val _tagRevisions = MutableStateFlow(TagRevisions())
 
+    /** Every pane a person renamed, and its title; read with the windows. */
+    @Volatile private var renamedTitles: Map<String, String> = emptyMap()
+
+    /** The host's agents, from the `agents --watch` the notifications keep. */
+    @Volatile private var agents: List<org.attache.chat.AgentPane> = emptyList()
+
     /**
      * The two global options that say window tags changed: the host's tag
      * list (`@attache_tags_rev`, set by attache-cli on every save and
@@ -425,6 +445,9 @@ class TmuxControl(
                 try {
                     send("refresh-client -B '$SUB_TAG_LIST::#{@attache_tags_rev}'")
                     send("refresh-client -B '$SUB_WINDOW_TAGS::#{@attache_window_tags_rev}'")
+                    // attache-cli sets this on every rename and reset: tmux
+                    // tells no client that a pane's title changed.
+                    send("refresh-client -B '$SUB_NAMES::#{@attache_names_rev}'")
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
@@ -585,12 +608,46 @@ class TmuxControl(
         refresh()
     }
 
-    suspend fun renameWindow(windowId: String, newName: String) {
+    /** [window] named by [WindowName][org.attache.chat.WindowName], from what
+     * tmux and attache-cli last said. */
+    private fun named(window: TmuxWindow): TmuxWindow {
+        val agent = agents.firstOrNull { it.windowId == window.id }
+        val pane = agent?.paneId ?: window.paneId
+        val renamed = renamedTitles[pane]
+        return window.copy(
+            name = org.attache.chat.WindowName.heading(renamed, agent, window.command, window.tmuxName),
+            renamed = renamed != null,
+        )
+    }
+
+    /** What the watch the notifications keep last said; every window is
+     * named again from it. */
+    fun noteAgents(list: List<org.attache.chat.AgentPane>) {
+        agents = list
+        _state.update { s ->
+            val sessions = s.sessions.map { session -> session.copy(windows = session.windows.map(::named)) }
+            s.copy(
+                sessions = sessions,
+                windows = s.windows.map(::named),
+                recentWindows = updateRecentWindows(existing = s.recentWindows, current = null, validSessions = sessions),
+            )
+        }
+    }
+
+    /**
+     * Renaming a window names the pane it is named after, through attache-cli
+     * (`rename`), so every client shows the new name; a blank [newName] gives
+     * the title back to the program in the pane. True when it was renamed.
+     */
+    suspend fun renameWindow(windowId: String, newName: String): Boolean {
         require(WINDOW_ID.matches(windowId)) { "not a window id: $windowId" }
-        val trimmed = newName.trim()
-        if (trimmed.isEmpty()) return
-        send("rename-window -t ${shSingleQuote(windowId)} ${shSingleQuote(trimmed)}")
+        val window = _state.value.sessions.flatMap { it.windows }.firstOrNull { it.id == windowId }
+        val pane = agents.firstOrNull { it.windowId == windowId }?.paneId
+            ?: window?.paneId?.takeIf { PANE_ID.matches(it) }
+            ?: return false
+        val ok = org.attache.chat.AttacheCli.rename(this, pane, newName)
         refresh()
+        return ok
     }
 
     /**
@@ -1294,14 +1351,29 @@ class TmuxControl(
             val sessionLines = send("list-sessions -F '#{session_id}$SEP#{session_attached}$SEP#{session_name}'")
             val windowLines = send(
                 "list-windows -a -F '#{session_id}$SEP#{window_id}$SEP#{window_index}$SEP#{window_active}$SEP" +
-                    "#{window_zoomed_flag}$SEP#{window_name}'",
+                    "#{window_zoomed_flag}$SEP#{pane_id}$SEP#{pane_current_command}$SEP#{window_name}'",
             )
+            renamedTitles = send("list-panes -a -F '#{pane_id}$SEP#{@attache_renamed}$SEP#{pane_title}'")
+                .mapNotNull { line ->
+                    val f = line.split(SEP, limit = 3)
+                    if (f.size != 3 || !PANE_ID.matches(f[0]) || f[1] != "1") null else f[0] to f[2]
+                }.toMap()
             var zoomed = false
             val windowsBySession = windowLines.mapNotNull { line ->
-                val f = line.split(SEP, limit = 6)
-                if (f.size != 6 || !SESSION_ID.matches(f[0]) || !WINDOW_ID.matches(f[1])) return@mapNotNull null
+                val f = line.split(SEP, limit = 8)
+                if (f.size != 8 || !SESSION_ID.matches(f[0]) || !WINDOW_ID.matches(f[1])) return@mapNotNull null
                 val index = f[2].toIntOrNull() ?: return@mapNotNull null
-                val window = TmuxWindow(id = f[1], index = index, active = f[3] == "1", name = f[5])
+                val window = named(
+                    TmuxWindow(
+                        id = f[1],
+                        index = index,
+                        active = f[3] == "1",
+                        name = f[7],
+                        tmuxName = f[7],
+                        paneId = f[5],
+                        command = f[6],
+                    ),
+                )
                 if (f[0] == current && window.active) zoomed = f[4] == "1"
                 f[0] to window
             }.groupBy({ it.first }, { it.second })
@@ -1629,6 +1701,10 @@ class TmuxControl(
         val rest = text.removePrefix("%subscription-changed ")
         val name = rest.substringBefore(' ')
         val value = rest.substringAfter(" : ", "")
+        if (name == SUB_NAMES) {
+            refreshRequests.trySend(Unit)
+            return
+        }
         _tagRevisions.update {
             when (name) {
                 SUB_TAG_LIST -> it.copy(list = value, heard = it.heard + 1)
@@ -1660,6 +1736,7 @@ class TmuxControl(
         private const val SEP = "\u0001"
         private const val SUB_TAG_LIST = "attache-tags-rev"
         private const val SUB_WINDOW_TAGS = "attache-window-tags-rev"
+        private const val SUB_NAMES = "attache-names-rev"
         private const val MIN_SCROLL_INTERVAL_MS = 8L
 
         /** An upload of a 0.6 MB binary over a relayed 5G link, with room. */

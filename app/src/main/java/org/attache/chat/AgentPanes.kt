@@ -38,8 +38,9 @@ data class AgentPane(
     val phase: AgentPhase,
     /** When the hook last wrote `@agent_state`, epoch seconds; null if never. */
     val sinceEpochSec: Long?,
-    /** What every list, header and notification calls it: the pane's title,
-     * cleaned — the person's own name when they renamed the pane. */
+    /** What every list, header and notification calls it, by [WindowName]:
+     * the person's name when they renamed the pane, else [topic], else
+     * [label]. */
     val title: String,
     /** From the agent's own report, when it gave one. */
     val transcriptPath: String? = null,
@@ -49,6 +50,11 @@ data class AgentPane(
     /** The pane's title when the person renamed it (`attache-cli rename`):
      * tmux keeps it as the pane's own title, so every client shows it. */
     val name: String? = null,
+    /** What the agent calls the conversation, cleaned by attache-cli
+     * (0.3.31); null while it has said nothing that names the work. */
+    val topic: String? = null,
+    /** The agent's name for people (attache-cli 0.3.31). */
+    val label: String = "",
 )
 
 /**
@@ -68,23 +74,31 @@ fun newWindowPane(paneId: String, windowId: String?) = AgentPane(
     title = "",
 )
 
-/** How the list names a pane: by the task Claude titled it with, or by its
- * window when the title says nothing about the work. */
-object AgentPanes {
-    // Claude Code prefixes the terminal title with a spinner or a marker glyph.
-    private val TITLE_GLYPHS = Regex("^[\\u2800-\\u28FF\\u25D0-\\u25D3\\u2722\\u2731\\u2733\\u273B\\u273D\\u00B7*]+\\s*")
+/**
+ * A window's name, by the rule every client follows — the Mac app, the TUI
+ * and this app (attache-cli's README, "A window's name"; the owner's rule,
+ * 2026-12-04), so one window reads the same everywhere: the pane's title when
+ * a person renamed it, else the agent's `topic`, else its `label`, else the
+ * program running. What a title means (Claude's ✳, "Claude Code" meaning
+ * untitled, a shell's `user@host:folder`) is attache-cli's to decide; this
+ * only orders the answers. The pane is the agent's, else the active one.
+ */
+object WindowName {
+    fun heading(renamedTitle: String?, agent: AgentPane?, command: String, tmuxName: String): String = when {
+        !renamedTitle.isNullOrEmpty() -> renamedTitle
+        agent != null -> agent.topic ?: agent.label
+        command.isNotEmpty() -> command
+        else -> tmuxName
+    }
 
-    // A shell's own title, `joey@Xueshis-MacBook-Pro:~/Code/Attache`.
-    private val USER_AT_HOST = Regex("^[^\\s@]+@[^\\s:]+:")
-
-    /** Claude Code titles the pane after the task; anything else titles it
-     * with the host, `user@host:path` or its own command line, none of which
-     * names the work, so the window name stands in. */
-    fun cleanTitle(raw: String, command: String, fallback: String): String {
-        val t = raw.replace(TITLE_GLYPHS, "").trim()
-        val meaningless = t.isEmpty() || t == "Claude Code" || t.endsWith(".local") ||
-            USER_AT_HOST.containsMatchIn(t) || t == command || t.startsWith("$command ")
-        return if (meaningless) fallback else t
+    /** The agent's name for people, for an attache-cli from before `label`. */
+    fun label(kind: String): String = when (kind) {
+        "claude" -> "Claude"
+        "agy" -> "Antigravity"
+        "codex" -> "Codex"
+        "grok" -> "Grok"
+        "gemini" -> "Gemini"
+        else -> kind.ifEmpty { "Agent" }
     }
 }
 
