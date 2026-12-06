@@ -130,6 +130,8 @@ data class AgentChatUiState(
     /** What is on screen while Claude has a panel or picker open over its
      * input box, after `/usage`, `/model` and the like; null when none. */
     val panel: List<String>? = null,
+    /** Claude's suggested next message, while it is idle at its prompt. */
+    val suggestion: String? = null,
     /** Every agent on the host, for switching without going back. */
     val allAgents: List<AgentPane> = emptyList(),
     /** What the agent's own status line says: model, effort, context. */
@@ -670,6 +672,9 @@ class AgentChatViewModel @Inject constructor(
                 question = if (phase == AgentPhase.NEEDS_YOU) reading.question else null,
                 activity = if (phase == AgentPhase.WORKING) reading.activity else null,
                 panel = if (s.agent != null && phase != AgentPhase.NEEDS_YOU && phase != AgentPhase.WORKING) reading.panel else null,
+                suggestion = if (s.agent != null && phase != AgentPhase.NEEDS_YOU && phase != AgentPhase.WORKING &&
+                    reading.panel == null
+                ) reading.suggestion else null,
             )
         }
     }

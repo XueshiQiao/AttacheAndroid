@@ -533,6 +533,7 @@ fun AgentChatScreen(
                     onPickRecent = switchTo,
                     working = state.agent?.phase == AgentPhase.WORKING && !state.agentExited && state.panel == null,
                     onStop = viewModel::stop,
+                    suggestion = state.suggestion,
                     onSend = { text ->
                         // What the person just sent is always brought into view,
                         // wherever they had scrolled to.
@@ -1708,6 +1709,7 @@ internal fun Composer(
     onStop: () -> Unit = {},
     recents: List<Pair<AgentPane, Long>> = emptyList(),
     onPickRecent: (AgentPane) -> Unit = {},
+    suggestion: String? = null,
 ) {
     var text by rememberSaveable { mutableStateOf("") }
     val keyboard = LocalSoftwareKeyboardController.current
@@ -1818,6 +1820,38 @@ internal fun Composer(
                     .padding(horizontal = 12.dp, vertical = 4.dp),
             ) {
                 for (image in images) ImageThumb(image, onRemove = { onRemoveImage(image.id) })
+            }
+        }
+        // Claude's suggested next message, while the field is empty: a tap
+        // puts it in the field to send or change, as Tab does in the
+        // terminal. Nothing goes to Claude until Send.
+        if (suggestion != null && enabled && text.isEmpty()) {
+            Surface(
+                onClick = { text = suggestion },
+                shape = RoundedCornerShape(16.dp),
+                color = MaterialTheme.colorScheme.surfaceContainer,
+                modifier = Modifier
+                    .padding(start = 12.dp, end = 12.dp, bottom = 4.dp)
+                    .testTag("suggestion"),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                ) {
+                    Text(
+                        suggestion,
+                        fontStyle = FontStyle.Italic,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    Text(
+                        "  Tap to use",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.outline,
+                    )
+                }
             }
         }
         Row(

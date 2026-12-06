@@ -226,6 +226,10 @@ class AttacheCliTest {
         assertFalse(reading.prompt)
         // A fingerprint that is not attache-cli's shape is no fingerprint:
         // an answer could not name the menu, so there is no menu to answer.
+        assertEquals("看到了", AttacheCli.screen(JSONObject("""{"prompt":true,"suggestion":"看到了"}""")).suggestion)
+        assertNull(AttacheCli.screen(JSONObject("""{"prompt":true,"suggestion":"  "}""")).suggestion)
+        assertNull(AttacheCli.screen(JSONObject("""{"prompt":true,"suggestion":null}""")).suggestion)
+        assertNull(AttacheCli.screen(JSONObject("""{"prompt":true}""")).suggestion)
         assertNull(AttacheCli.screen(JSONObject("""{"approval":{"fingerprint":"x","options":[{"number":1,"label":"Yes"}]}}""")).approval)
         val panel = AttacheCli.screen(JSONObject("""{"prompt":false,"panel":["Usage","Esc to exit"],"panel_fingerprint":"00000000000000ff"}"""))
         assertEquals(listOf("Usage", "Esc to exit"), panel.panel)

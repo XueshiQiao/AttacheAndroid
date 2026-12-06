@@ -54,6 +54,10 @@ data class ScreenReading(
     val activity: AgentActivity?,
     /** A question Claude asked (`AskUserQuestion`). */
     val question: QuestionPrompt? = null,
+    /** The next message Claude suggests, drawn faint in its own empty input
+     * box (attache-cli 0.3.32, XueshiQiao/Attache#47). Offered in our
+     * composer only: taking it fills our field and sends Claude nothing. */
+    val suggestion: String? = null,
 )
 
 /** A saved project; [exists] is whether its folder was there when read. */
@@ -439,7 +443,8 @@ object AttacheCli {
         val activity = o.optJSONObject("activity")?.let { AgentActivity(it.optString("verb"), it.optStringOrNull("detail")) }
         val panelFingerprint = o.optStringOrNull("panel_fingerprint")?.takeIf { FINGERPRINT.matches(it) }
         val question = o.optJSONObject("question")?.let(::question)
-        return ScreenReading(o.optBoolean("prompt"), approval, panel, panelFingerprint, activity, question)
+        val suggestion = o.optStringOrNull("suggestion")?.takeIf { it.isNotBlank() }
+        return ScreenReading(o.optBoolean("prompt"), approval, panel, panelFingerprint, activity, question, suggestion)
     }
 
     /** A `question` in a screen reading; null without a fingerprint or rows,
