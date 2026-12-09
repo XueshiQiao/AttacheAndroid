@@ -312,7 +312,7 @@ class TmuxControl(
 
     private val _incomingPushFiles = MutableSharedFlow<String>(extraBufferCapacity = 32)
 
-    /** Remote file paths pushed from the computer via `attache-send <file>`. */
+    /** Remote file paths pushed from the computer via `attache-cli send <file>`. */
     val incomingPushFiles: SharedFlow<String> = _incomingPushFiles.asSharedFlow()
 
     private val _activeDownload = MutableStateFlow<FileDownloadProgress?>(null)
@@ -919,7 +919,7 @@ class TmuxControl(
     }
 
     /**
-     * The files this computer pushed with `attache-send` lately, newest first,
+     * The files this computer pushed with `attache-cli send` lately, newest first,
      * wherever they are on it — the list a declined or cancelled push can be
      * fetched again from. Files no longer on the computer are left out.
      */
@@ -1007,10 +1007,15 @@ class TmuxControl(
     }
 
     /**
-     * Installs `attache-send` into [remoteBinDir] (default `~/.local/bin`) on the remote host,
-     * adds [remoteBinDir] to the tmux server's global `PATH`, and optionally injects the
-     * `attache-send` usage rule into `~/.claude/CLAUDE.md` and `~/.gemini/GEMINI.md` on the
-     * remote host so any user who installs Attaché gets out-of-the-box Agent file transfer.
+     * Makes the computer able to send files to the phone with
+     * `attache-cli send` (attache-cli 0.3.36 dropped the `attache-send` name,
+     * XueshiQiao/Attache#53): puts [remoteBinDir] (default `~/.local/bin`,
+     * where attache-cli is installed) on the tmux server's global `PATH`,
+     * takes away an `attache-send` this app put there before (a link to
+     * attache-cli, or its own script), and optionally writes the usage rule
+     * into `~/.claude/CLAUDE.md` and `~/.gemini/GEMINI.md` on the host — or
+     * turns a rule it wrote earlier for `attache-send` into the new one — so
+     * an agent there sends files out of the box.
      */
     suspend fun installRemoteSendHelper(
         remoteBinDir: String = "~/.local/bin",
@@ -1026,55 +1031,24 @@ class TmuxControl(
               "~"*) BIN_DIR="${d}HOME$d{RAW_BIN#\~}" ;;
               *) BIN_DIR="${d}RAW_BIN" ;;
             esac
-            mkdir -p "${d}BIN_DIR" "${d}HOME/.local/share/attache" || exit 1
-            CMD_PATH="${d}BIN_DIR/attache-send"
-            # attache-cli answers to the name attache-send. Removed first either
-            # way: writing the script through a link would overwrite attache-cli.
-            rm -f "${d}CMD_PATH"
-            if [ -x "${d}BIN_DIR/attache-cli" ]; then
-              ln -s attache-cli "${d}CMD_PATH"
-            else
-            cat > "${d}CMD_PATH" << 'EOF' && chmod +x "${d}CMD_PATH"
-            #!/bin/sh
-            if [ -z "${d}1" ]; then
-              echo "Usage: attache-send <file-path> [more-files...]" >&2
-              exit 1
-            fi
-            export PATH=/opt/homebrew/bin:/usr/local/bin:${d}PATH
-            mkdir -p "${d}HOME/.local/share/attache"
-            LAST_ABS=""
-            for ARG in "$d@"; do
-              DIR=$d(cd "$d(dirname "${d}ARG")" 2>/dev/null && pwd)
-              ABS="${d}DIR/$d(basename "${d}ARG")"
-              if [ ! -f "${d}ABS" ]; then
-                echo "attache-send: file not found: ${d}ARG" >&2
-                exit 1
-              fi
-              printf '%s\n' "${d}ABS" >> "${d}HOME/.local/share/attache/outbox.queue"
-              LAST_ABS="${d}ABS"
-              echo "Queued for Attaché mobile inbox: ${d}ABS"
-            done
-            TOKEN="$d(date +%s)-${d}$d:${d}LAST_ABS"
-            tmux set -g @attache_push "${d}TOKEN" 2>/dev/null || true
-            for S in $d(tmux list-sessions -F '#S' 2>/dev/null); do
-              W=$d(tmux display-message -p -t "${d}S" '#W' 2>/dev/null)
-              tmux rename-window -t "${d}S" "${d}W" 2>/dev/null || true
-            done
-            EOF
-            fi
-            ln -sf "${d}CMD_PATH" /tmp/attache-send 2>/dev/null || true
+            OLD="${d}BIN_DIR/attache-send"
+            if [ -L "${d}OLD" ] && [ "$d(readlink "${d}OLD")" = attache-cli ]; then rm -f "${d}OLD"; fi
+            if [ -f "${d}OLD" ] && grep -q "Attaché mobile inbox" "${d}OLD" 2>/dev/null; then rm -f "${d}OLD"; fi
+            if [ -L /tmp/attache-send ]; then rm -f /tmp/attache-send; fi
             export PATH=/opt/homebrew/bin:/usr/local/bin:${d}PATH
             tmux set-environment -g PATH "${d}BIN_DIR:/opt/homebrew/bin:/usr/local/bin:${d}PATH" 2>/dev/null || true
             if [ "$syncFlag" = "1" ]; then
               for RFILE in "${d}HOME/.claude/CLAUDE.md" "${d}HOME/.gemini/GEMINI.md"; do
                 RDIR=$d(dirname "${d}RFILE")
                 mkdir -p "${d}RDIR" 2>/dev/null || true
-                if [ ! -f "${d}RFILE" ] || ! grep -q "attache-send" "${d}RFILE" 2>/dev/null; then
-                  printf '\n## 向手机 / Pad 发送文件 (Attaché File Transfer)\n- 当用户要求「把这个文件发给我」「传到我手机上」「发到 Pad 上」「把 APK / 视频 / 图片发给我」时，直接运行：\n  `%s/attache-send "<文件绝对路径>"`\n- 该命令会通过 tmux 触发用户的 Attaché 移动端自动将文件流式下载到手机/Pad 的公共收件箱目录。\n' "${d}BIN_DIR" >> "${d}RFILE"
+                if [ -f "${d}RFILE" ] && grep -q '/attache-send "<文件绝对路径>"' "${d}RFILE" 2>/dev/null; then
+                  perl -pi -e 's{/attache-send "<文件绝对路径>"}{/attache-cli send "<文件绝对路径>"}g' "${d}RFILE" 2>/dev/null || true
+                elif [ ! -f "${d}RFILE" ] || ! grep -q "attache-cli send" "${d}RFILE" 2>/dev/null; then
+                  printf '\n## 向手机 / Pad 发送文件 (Attaché File Transfer)\n- 当用户要求「把这个文件发给我」「传到我手机上」「发到 Pad 上」「把 APK / 视频 / 图片发给我」时，直接运行：\n  `%s/attache-cli send "<文件绝对路径>"`\n- 该命令会通过 tmux 触发用户的 Attaché 移动端自动将文件流式下载到手机/Pad 的公共收件箱目录。\n' "${d}BIN_DIR" >> "${d}RFILE"
                 fi
               done
             fi
-            echo "OK:${d}CMD_PATH"
+            echo "OK:${d}BIN_DIR/attache-cli"
         """.trimIndent()
         return try {
             exec(script)?.contains("OK:") == true
@@ -1084,7 +1058,8 @@ class TmuxControl(
     }
 
     /**
-     * Atomically drains `~/.local/share/attache/outbox.queue` on the remote host and
+     * Atomically drains `~/.local/state/attache/outbox.queue` on the remote host (and
+     * the queue's place before attache-cli 0.3.36, `~/.local/share/attache`) and
      * enqueues each file path for background download into `Download/Attache/`.
      */
     private suspend fun drainRemotePushQueue(pushToken: String? = null, ask: Boolean = false): List<String> {
@@ -1092,10 +1067,11 @@ class TmuxControl(
         val out = try {
             exec(
                 """
-                Q="${d}HOME/.local/share/attache/outbox.queue"
-                if [ -s "${d}Q" ]; then
-                  mv "${d}Q" "${d}Q.draining.${d}$d" 2>/dev/null && cat "${d}Q.draining.${d}$d" && rm -f "${d}Q.draining.${d}$d"
-                fi
+                for Q in "${d}HOME/.local/state/attache/outbox.queue" "${d}HOME/.local/share/attache/outbox.queue"; do
+                  if [ -s "${d}Q" ]; then
+                    mv "${d}Q" "${d}Q.draining.${d}$d" 2>/dev/null && cat "${d}Q.draining.${d}$d" && rm -f "${d}Q.draining.${d}$d"
+                  fi
+                done
                 """.trimIndent(),
             )
         } catch (_: Exception) {
@@ -1437,7 +1413,7 @@ class TmuxControl(
                 recentWindows = recentWindows,
             )
             publishShareShortcuts(sessions, current)
-            // Check if the computer queued a file via `attache-send <file>`
+            // Check if the computer queued a file via `attache-cli send <file>`
             handleRemotePushIfAny()
         } catch (e: CancellationException) {
             throw e

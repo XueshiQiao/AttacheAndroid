@@ -119,7 +119,7 @@ enum class ShareActionPreset(
     ),
     DOWNLOAD_VIDEO(
         label = "📥 下载视频发回手机",
-        prefix = "请用 yt-dlp 下载这个链接的视频到 /Users/joey/Downloads/AttacheShare/ 完成后用 ~/.local/bin/attache-send 发回我手机： ",
+        prefix = "请用 yt-dlp 下载这个链接的视频到 /Users/joey/Downloads/AttacheShare/ 完成后用 ~/.local/bin/attache-cli send 发回我手机： ",
         submitWithEnter = true,
     ),
     DEEP_SUMMARY(
