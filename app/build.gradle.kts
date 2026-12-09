@@ -101,6 +101,40 @@ val prepareOssMoshArtifacts = tasks.register<PrepareOssMoshArtifacts>("prepareOs
     assetsDirectory.set(generatedOssMosh.map { it.dir("assets") })
 }
 
+// The embedded Tailscale, libattache_tsnet.so, is built from tsnet-bridge/ by
+// scripts/build-tsnet.sh and never committed (the owner's global gitignore has
+// *.so). Nothing built it on a local build, and packaging took whatever lay in
+// jniLibs: b138 (2026-12-09) was assembled in a fresh git worktree, shipped
+// without it, and the app could reach no Tailscale address ("this device's
+// architecture has no libattache_tsnet.so"). CI ran the script and `test -s`
+// before packaging; this does the same on every build, so any checkout makes
+// a whole APK or none. Up to date (no rebuild) while the sources are unchanged.
+val tsnetLibrary = layout.projectDirectory.file("src/main/jniLibs/arm64-v8a/libattache_tsnet.so")
+val buildTsnet = tasks.register<Exec>("buildTsnet") {
+    description = "Builds libattache_tsnet.so from tsnet-bridge/ when it is missing or older than its sources."
+    workingDir = rootProject.projectDir
+    commandLine("bash", "scripts/build-tsnet.sh")
+    // go.sum is left out: the script's `go mod tidy` may rewrite it, and that
+    // must not make the next build run the script again.
+    inputs.files(
+        rootProject.fileTree("tsnet-bridge") {
+            include("**/*.go", "go.mod")
+            exclude("**/*_test.go")
+        },
+        rootProject.file("scripts/build-tsnet.sh"),
+    ).withPathSensitivity(org.gradle.api.tasks.PathSensitivity.RELATIVE)
+    outputs.file(tsnetLibrary)
+    // A plain File, so the configuration cache holds no script reference.
+    val library = tsnetLibrary.asFile
+    doLast {
+        check(library.length() > 0) {
+            "scripts/build-tsnet.sh finished but $library is missing or empty; " +
+                "an APK without it has no built-in Tailscale."
+        }
+    }
+}
+tasks.matching { it.name == "preBuild" }.configureEach { dependsOn(buildTsnet) }
+
 // Stable patch slots occupy the lower half of each minor version's range.
 // The upper half is reserved for the following minor version's alpha builds.
 object AndroidVersions {
