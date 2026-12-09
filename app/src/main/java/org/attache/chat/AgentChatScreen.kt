@@ -19,6 +19,7 @@ package org.attache.chat
 
 import android.content.ActivityNotFoundException
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.LinearEasing
@@ -68,14 +69,17 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.InsertDriveFile
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material.icons.filled.AttachFile
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.outlined.Palette
@@ -169,6 +173,7 @@ import org.attache.tmux.AGENT_SLASH_COMMANDS
 import org.attache.tmux.AttacheFileInboxDialog
 import org.attache.tmux.AttacheFileStorage
 import org.attache.tmux.FileDownloadProgress
+import org.attache.tmux.MAX_ATTACHED_IMAGES
 import org.attache.tmux.PendingImageAttachment
 import org.connectbot.ui.LocalTerminalManager
 
@@ -202,8 +207,20 @@ fun AgentChatScreen(
     val openTerminal = { viewModel.openInTerminal(onOpenTerminal) }
     val follow = remember { FollowState() }
     val context = LocalContext.current
-    val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.GetMultipleContents()) { uris ->
-        viewModel.attachImages(context.contentResolver, uris)
+    // Photos and videos from the system photo picker (the gallery, a tap
+    // away); anything else from the system file chooser.
+    val mediaPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(MAX_ATTACHED_IMAGES)) { uris ->
+        viewModel.attachFiles(context, uris)
+    }
+    val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        viewModel.attachFiles(context, uris)
+    }
+    val pickFiles = {
+        try {
+            filePicker.launch(arrayOf("*/*"))
+        } catch (_: ActivityNotFoundException) {
+            viewModel.reportNotice("No file picker found")
+        }
     }
 
     // The file inbox is the terminal mode's own dialog, on the same channel:
@@ -236,6 +253,10 @@ fun AgentChatScreen(
             },
             onDismiss = { showFiles = false },
             onShowMessage = viewModel::reportNotice,
+            onSendFile = {
+                showFiles = false
+                pickFiles()
+            },
         )
     }
 
@@ -522,11 +543,12 @@ fun AgentChatScreen(
                     images = state.images,
                     onPickImages = {
                         try {
-                            imagePicker.launch("image/*")
+                            mediaPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))
                         } catch (_: ActivityNotFoundException) {
-                            viewModel.reportNotice("No image picker found")
+                            viewModel.reportNotice("No photo picker found")
                         }
                     },
+                    onPickFiles = pickFiles,
                     onRemoveImage = viewModel::removeImage,
                     onOpenFiles = { showFiles = true },
                     recents = recents,
@@ -1702,6 +1724,7 @@ internal fun Composer(
     agentName: String,
     images: List<PendingImageAttachment>,
     onPickImages: () -> Unit,
+    onPickFiles: () -> Unit,
     onRemoveImage: (Long) -> Unit,
     onOpenFiles: () -> Unit,
     onSend: (String) -> Unit,
@@ -1808,7 +1831,8 @@ internal fun Composer(
                         }
                     }
                 }
-                ToolChip("Image", Icons.Filled.Image, enabled, onPickImages)
+                ToolChip("Photos", Icons.Filled.Image, enabled, onPickImages)
+                ToolChip("File", Icons.Filled.AttachFile, enabled, onPickFiles)
             }
             ToolChip("Files", Icons.Filled.Folder, true, onOpenFiles)
         }
@@ -1936,8 +1960,43 @@ private fun ImageThumb(image: PendingImageAttachment, onRemove: () -> Unit) {
             .clip(RoundedCornerShape(10.dp))
             .background(MaterialTheme.colorScheme.surfaceVariant),
     ) {
-        image.thumbnail?.let {
-            Image(it, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+        val thumb = image.thumbnail
+        if (thumb != null) {
+            Image(thumb, contentDescription = image.name, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+            if (image.isVideo) {
+                Icon(
+                    Icons.Filled.PlayArrow,
+                    contentDescription = null,
+                    tint = Color.White,
+                    modifier = Modifier.align(Alignment.Center),
+                )
+            }
+        } else {
+            // A file with no picture: its icon and its name, so two PDFs can
+            // be told apart before sending.
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 4.dp),
+            ) {
+                Icon(
+                    Icons.AutoMirrored.Filled.InsertDriveFile,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(20.dp),
+                )
+                image.name?.let {
+                    Text(
+                        it,
+                        style = MaterialTheme.typography.labelSmall,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        textAlign = TextAlign.Center,
+                    )
+                }
+            }
         }
         if (image.remotePath == null) {
             LinearProgressIndicator(

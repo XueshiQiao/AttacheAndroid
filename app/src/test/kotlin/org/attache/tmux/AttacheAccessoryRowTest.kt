@@ -1,3 +1,20 @@
+/*
+ * ConnectBot: simple, powerful, open-source SSH client for Android
+ * Copyright 2026 Kenny Root
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
 package org.attache.tmux
 
 import androidx.compose.foundation.layout.Box
@@ -112,11 +129,12 @@ class AttacheAccessoryRowTest {
             scope = CoroutineScope(Dispatchers.Unconfined),
             onEnded = {},
             exec = { null },
-            upload = { bytes, ext, onProgress ->
+            upload = { source, onProgress ->
+                val bytes = source.open()!!.use { it.readBytes() }
                 uploadedBytes = bytes
-                uploadedExt = ext
-                onProgress(bytes.size.toLong(), bytes.size.toLong())
-                "/tmp/attache-img-1234-abcd.$ext"
+                uploadedExt = source.remoteName.substringAfterLast('.')
+                onProgress(bytes.size.toLong(), source.size)
+                "/tmp/attache-1234-abcd-${source.remoteName}"
             },
         )
 
@@ -125,7 +143,7 @@ class AttacheAccessoryRowTest {
             reportedProgress = done to total
         }
 
-        assertEquals("/tmp/attache-img-1234-abcd.png", path)
+        assertEquals("/tmp/attache-1234-abcd-image.png", path)
         assertTrue(payload.contentEquals(uploadedBytes))
         assertEquals("png", uploadedExt)
         assertEquals(4L to 4L, reportedProgress)
@@ -231,6 +249,7 @@ class AttacheAccessoryRowTest {
             exec = { null },
         )
         val stateField = TmuxControl::class.java.getDeclaredField("_state").apply { isAccessible = true }
+
         @Suppress("UNCHECKED_CAST")
         val stateFlow = stateField.get(control) as MutableStateFlow<TmuxState>
         stateFlow.value = TmuxState(
@@ -320,6 +339,7 @@ class AttacheAccessoryRowTest {
             exec = { null },
         )
         val stateField = TmuxControl::class.java.getDeclaredField("_state").apply { isAccessible = true }
+
         @Suppress("UNCHECKED_CAST")
         val stateFlow = stateField.get(control) as MutableStateFlow<TmuxState>
         stateFlow.value = TmuxState(

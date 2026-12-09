@@ -22,8 +22,10 @@ import android.content.ActivityNotFoundException
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.res.Configuration
+import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.VisibleForTesting
 import androidx.compose.animation.AnimatedVisibility
@@ -39,9 +41,9 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -49,7 +51,6 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.calculateEndPadding
 import androidx.compose.foundation.layout.calculateStartPadding
@@ -68,11 +69,10 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemGestures
 import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.ContentPaste
@@ -123,23 +123,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
-import kotlinx.coroutines.flow.MutableStateFlow
-import org.attache.tmux.AttacheAccessoryRow
-import org.attache.tmux.AttacheFileInboxDialog
-import org.attache.tmux.AttacheFileKind
-import org.attache.tmux.AttacheFileStorage
-import org.attache.tmux.AttacheHostEntry
-import org.attache.tmux.AttacheSelectionBar
-import org.attache.tmux.AttacheSidebar
-import org.attache.tmux.AttacheToolbarContainer
-import org.attache.tmux.AttacheToolbarPrefs
-import org.attache.tmux.AttacheToolbarStyleDialog
-import org.attache.tmux.FileDownloadProgress
-import org.attache.tmux.TmuxCopyTextDialog
-import org.attache.tmux.TmuxRecentWindowsPopover
-import org.attache.tmux.sendAgentCommand
-import org.attache.tmux.tmuxTouch
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.Key
@@ -165,6 +150,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withLink
 import androidx.compose.ui.unit.dp
@@ -181,8 +167,25 @@ import androidx.preference.PreferenceManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.attache.tmux.AttacheAccessoryRow
+import org.attache.tmux.AttacheFileInboxDialog
+import org.attache.tmux.AttacheFileKind
+import org.attache.tmux.AttacheFileStorage
+import org.attache.tmux.AttacheHostEntry
+import org.attache.tmux.AttacheSelectionBar
+import org.attache.tmux.AttacheSidebar
+import org.attache.tmux.AttacheToolbarContainer
+import org.attache.tmux.AttacheToolbarPrefs
+import org.attache.tmux.AttacheToolbarStyleDialog
+import org.attache.tmux.FileDownloadProgress
+import org.attache.tmux.TmuxCopyTextDialog
+import org.attache.tmux.TmuxRecentWindowsPopover
+import org.attache.tmux.sendAgentCommand
+import org.attache.tmux.tmuxTouch
+import org.attache.tmux.toPendingAttachment
 import org.connectbot.R
 import org.connectbot.data.entity.Host
 import org.connectbot.service.AuthBanner
@@ -594,7 +597,6 @@ private fun ConsoleTerminalPage(
                 .padding(
                     bottom = if (keyboardAlwaysVisible) keyboardHeight else 0.dp,
                 )
-
                 .then(terminalModifier)
                 .testTag("terminal"),
             typeface = fontResult.typeface,
@@ -1342,85 +1344,57 @@ fun ConsoleScreen(
     val latestBridge by rememberUpdatedState(currentBridge)
     val latestShowTextInputDialog by rememberUpdatedState(showTextInputDialog)
     val latestPendingImages by rememberUpdatedState(pendingImages)
-    val imagePickerLauncher = rememberLauncherForActivityResult(ActivityResultContracts.GetMultipleContents()) { uris ->
+
+    // Photos, videos and any other file go the same way: read a chunk at a
+    // time while streamed to `/tmp` on the host, then their paths go into the
+    // prompt on send.
+    fun attachPickedFiles(uris: List<Uri>) {
         showImagePicker = false
         resizeSuspended = false
-        val bridge = latestBridge ?: return@rememberLauncherForActivityResult
+        val bridge = latestBridge ?: return
+
         @Suppress("USELESS_ELVIS")
-        val control = (bridge.tmuxControl ?: noTmuxControl).value ?: return@rememberLauncherForActivityResult
+        val control = (bridge.tmuxControl ?: noTmuxControl).value ?: return
         if (uris.isEmpty()) {
             if (!latestShowTextInputDialog) {
                 termFocusRequester.requestFocus()
             }
-            return@rememberLauncherForActivityResult
+            return
         }
         val remainingSlots = (org.attache.tmux.MAX_ATTACHED_IMAGES - latestPendingImages.size).coerceAtLeast(0)
         if (remainingSlots <= 0) {
             android.widget.Toast.makeText(
                 context,
-                "最多同时添加 ${org.attache.tmux.MAX_ATTACHED_IMAGES} 张图片",
+                "最多同时添加 ${org.attache.tmux.MAX_ATTACHED_IMAGES} 个附件",
                 android.widget.Toast.LENGTH_SHORT,
             ).show()
-            return@rememberLauncherForActivityResult
+            return
         }
         if (uris.size > remainingSlots) {
             android.widget.Toast.makeText(
                 context,
-                "最多同时添加 ${org.attache.tmux.MAX_ATTACHED_IMAGES} 张图片，已添加前 $remainingSlots 张",
+                "最多同时添加 ${org.attache.tmux.MAX_ATTACHED_IMAGES} 个附件，已添加前 $remainingSlots 个",
                 android.widget.Toast.LENGTH_SHORT,
             ).show()
         }
         val acceptedUris = uris.take(remainingSlots)
-        // Automatically expand our inline input bar so the user sees the image thumbnail
+        // Automatically expand our inline input bar so the user sees the thumbnail
         // preview strip above the input box (without forcing the keyboard open unless already open).
         if (!latestShowTextInputDialog) {
             autoStartVoiceOnOpen = false
             showTextInputDialog = true
         }
         val baseId = android.os.SystemClock.uptimeMillis()
+        val app = context.applicationContext
         val job = coroutineScope.launch(Dispatchers.IO) {
             try {
-                val staged = acceptedUris.mapIndexedNotNull { idx, uri ->
-                    val bytes = try {
-                        context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-                    } catch (e: Exception) {
-                        Timber.w(e, "Failed to read picked image")
-                        null
-                    }
-                    if (bytes == null || bytes.isEmpty()) {
-                        null
-                    } else {
-                        val ext = when (context.contentResolver.getType(uri)) {
-                            "image/png" -> "png"
-                            "image/jpeg" -> "jpg"
-                            "image/webp" -> "webp"
-                            else -> "png"
-                        }
-                        val thumb = org.attache.tmux.decodeImageThumbnail(bytes)
-                        Triple(baseId + idx, bytes to ext, thumb)
-                    }
-                }
-                if (staged.isEmpty()) {
-                    withContext(Dispatchers.Main) {
-                        imageUploadState = null
-                        snackbarHostState.showSnackbar("Failed to read image")
-                    }
-                    return@launch
-                }
+                val staged = acceptedUris.mapIndexed { idx, uri -> (baseId + idx) to org.attache.tmux.describePickedFile(app, uri) }
                 withContext(Dispatchers.Main) {
-                    val newItems = staged.map { (attachmentId, _, thumb) ->
-                        org.attache.tmux.PendingImageAttachment(
-                            id = attachmentId,
-                            thumbnail = thumb,
-                            remotePath = null,
-                            progressFraction = 0.02f,
-                        )
-                    }
+                    val newItems = staged.map { (attachmentId, picked) -> picked.toPendingAttachment(attachmentId) }
                     pendingImages = (pendingImages + newItems).take(org.attache.tmux.MAX_ATTACHED_IMAGES)
                 }
-                for ((attachmentId, payload, _) in staged) {
-                    val (bytes, ext) = payload
-                    val remotePath = control.uploadImage(bytes, ext) { uploaded, totalBytes ->
+                for ((attachmentId, picked) in staged) {
+                    val remotePath = control.uploadFile(picked.source(app.contentResolver)) { uploaded, totalBytes ->
                         val frac = if (totalBytes > 0L) {
                             (uploaded.toFloat() / totalBytes.toFloat()).coerceIn(0.02f, 0.99f)
                         } else {
@@ -1441,7 +1415,7 @@ fun ConsoleScreen(
                             }
                         } else {
                             pendingImages = pendingImages.filterNot { it.id == attachmentId }
-                            snackbarHostState.showSnackbar("Failed to upload image")
+                            snackbarHostState.showSnackbar("Failed to upload ${picked.name}")
                         }
                     }
                 }
@@ -1453,6 +1427,13 @@ fun ConsoleScreen(
         }
         imageUploadJob = job
     }
+    val imagePickerLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.PickMultipleVisualMedia(org.attache.tmux.MAX_ATTACHED_IMAGES),
+    ) { uris -> attachPickedFiles(uris) }
+    val filePickerLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        attachPickedFiles(uris)
+    }
+    val mediaRequest = PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)
 
     fun startRemoteFileDownload(remotePath: String) {
         val control = currentTmuxControl ?: return
@@ -1576,6 +1557,7 @@ fun ConsoleScreen(
                             .weight(1f),
                     ) {
                         val bridge = uiState.bridges[uiState.currentBridgeIndex]
+
                         @Suppress("USELESS_ELVIS")
                         val pageTmuxControl by (bridge.tmuxControl ?: noTmuxControl).collectAsState()
                         val localView = androidx.compose.ui.platform.LocalView.current
@@ -1741,7 +1723,7 @@ fun ConsoleScreen(
                                                 if (pendingImages.size >= org.attache.tmux.MAX_ATTACHED_IMAGES) {
                                                     android.widget.Toast.makeText(
                                                         context,
-                                                        "最多同时添加 ${org.attache.tmux.MAX_ATTACHED_IMAGES} 张图片",
+                                                        "最多同时添加 ${org.attache.tmux.MAX_ATTACHED_IMAGES} 个附件",
                                                         android.widget.Toast.LENGTH_SHORT,
                                                     ).show()
                                                 } else {
@@ -1750,12 +1732,12 @@ fun ConsoleScreen(
                                                     autoHideJobRef.titleBarJob?.cancel()
                                                     showImagePicker = true
                                                     try {
-                                                        imagePickerLauncher.launch("image/*")
+                                                        imagePickerLauncher.launch(mediaRequest)
                                                     } catch (e: ActivityNotFoundException) {
                                                         showImagePicker = false
                                                         resizeSuspended = false
                                                         coroutineScope.launch {
-                                                            snackbarHostState.showSnackbar("No image picker found")
+                                                            snackbarHostState.showSnackbar("No photo picker found")
                                                         }
                                                     }
                                                 }
@@ -1811,12 +1793,12 @@ fun ConsoleScreen(
                                                         openMenu {
                                                             showImagePicker = true
                                                             try {
-                                                                imagePickerLauncher.launch("image/*")
+                                                                imagePickerLauncher.launch(mediaRequest)
                                                             } catch (e: ActivityNotFoundException) {
                                                                 showImagePicker = false
                                                                 resizeSuspended = false
                                                                 coroutineScope.launch {
-                                                                    snackbarHostState.showSnackbar("No image picker found")
+                                                                    snackbarHostState.showSnackbar("No photo picker found")
                                                                 }
                                                             }
                                                         }
@@ -2084,6 +2066,31 @@ fun ConsoleScreen(
                         snackbarHostState.showSnackbar(msg)
                     }
                 },
+                onSendFile = {
+                    showFileInboxDialog = false
+                    if (pendingImages.size >= org.attache.tmux.MAX_ATTACHED_IMAGES) {
+                        android.widget.Toast.makeText(
+                            context,
+                            "最多同时添加 ${org.attache.tmux.MAX_ATTACHED_IMAGES} 个附件",
+                            android.widget.Toast.LENGTH_SHORT,
+                        ).show()
+                        termFocusRequester.requestFocus()
+                    } else {
+                        // Kept from resizing while the chooser covers it, as
+                        // the photo picker is; attachPickedFiles lets go.
+                        showImagePicker = true
+                        resizeSuspended = true
+                        try {
+                            filePickerLauncher.launch(arrayOf("*/*"))
+                        } catch (e: ActivityNotFoundException) {
+                            showImagePicker = false
+                            resizeSuspended = false
+                            coroutineScope.launch {
+                                snackbarHostState.showSnackbar("No file picker found")
+                            }
+                        }
+                    }
+                },
             )
         }
 
@@ -2296,30 +2303,34 @@ fun ConsoleScreen(
 
             // Text Input button — on a tmux host it is in the row
             // above the keys instead.
-            if (tmuxControl == null) IconButton(
-                onClick = { showTextInputDialog = true },
-                enabled = currentBridge != null,
-                modifier = Modifier.testTag("title_bar_text_input"),
-            ) {
-                Icon(
-                    Icons.Default.Edit,
-                    contentDescription = stringResource(R.string.console_menu_text_input),
-                )
+            if (tmuxControl == null) {
+                IconButton(
+                    onClick = { showTextInputDialog = true },
+                    enabled = currentBridge != null,
+                    modifier = Modifier.testTag("title_bar_text_input"),
+                ) {
+                    Icon(
+                        Icons.Default.Edit,
+                        contentDescription = stringResource(R.string.console_menu_text_input),
+                    )
+                }
             }
 
             // Paste button - always visible, except on a tmux host,
             // where the chips need the width more; the text input
             // dialog still takes a paste.
-            if (tmuxControl == null) IconButton(
-                onClick = {
-                    pasteClipboardContents()
-                },
-                enabled = currentBridge != null,
-            ) {
-                Icon(
-                    Icons.Default.ContentPaste,
-                    contentDescription = stringResource(R.string.console_menu_paste),
-                )
+            if (tmuxControl == null) {
+                IconButton(
+                    onClick = {
+                        pasteClipboardContents()
+                    },
+                    enabled = currentBridge != null,
+                ) {
+                    Icon(
+                        Icons.Default.ContentPaste,
+                        contentDescription = stringResource(R.string.console_menu_paste),
+                    )
+                }
             }
 
             // More menu
@@ -2587,7 +2598,6 @@ fun ConsoleScreen(
                 },
             )
         }
-
 
         // Overlay TopAppBar - always visible when titleBarHide is false,
         // or temporarily visible when titleBarHide is true and showTitleBar is true

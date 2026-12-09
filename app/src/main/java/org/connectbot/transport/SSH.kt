@@ -29,13 +29,13 @@ import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.ReceiveChannel
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -813,7 +813,7 @@ open class SSH : AbsTransport {
                     },
                     exec = { command -> runOnce(command) },
                     stream = { command, onChunk -> streamOnce(command, onChunk) },
-                    upload = { bytes, ext, onProgress -> uploadImage(bytes, ext, onProgress) },
+                    upload = { source, onProgress -> uploadFile(source, onProgress) },
                     download = { remotePath, output, onProgress -> downloadFile(remotePath, output, onProgress) },
                     appContext = manager?.applicationContext,
                     hostKey = host?.id?.toString(),
@@ -912,10 +912,12 @@ open class SSH : AbsTransport {
             cryptoPolicy(policy)
             when {
                 lastJump != null -> this.transportFactory = lastJump.openDirectTcpipTransport(currentHost.hostname, currentHost.port)
+
                 forwarderPort > 0 -> {
                     this.host = "127.0.0.1"
                     this.port = forwarderPort
                 }
+
                 else -> {
                     this.host = currentHost.hostname
                     this.port = currentHost.port
@@ -954,9 +956,8 @@ open class SSH : AbsTransport {
      * host, and says nothing either way: the main connection is the one that
      * shows fingerprints and asks, and it has just done so. */
     private inner class TransferHostKeyVerifier(private val verifyHost: Host) : HostKeyVerifier {
-        override suspend fun verify(key: org.connectbot.sshlib.PublicKey): Boolean =
-            manager?.hostRepository?.getKnownHostsForHostBlocking(verifyHost.id).orEmpty()
-                .any { it.hostKeyAlgo == key.type && it.hostKey.contentEquals(key.encoded) }
+        override suspend fun verify(key: org.connectbot.sshlib.PublicKey): Boolean = manager?.hostRepository?.getKnownHostsForHostBlocking(verifyHost.id).orEmpty()
+            .any { it.hostKeyAlgo == key.type && it.hostKey.contentEquals(key.encoded) }
     }
 
     /** Signs a transfer connection in with what is already at hand, asking nothing. */
@@ -1073,28 +1074,44 @@ open class SSH : AbsTransport {
         }
     }
 
-    /** Attaché trial: upload image bytes to `/tmp/attache-img-<timestamp>-<4hex>.<ext>` on the remote host. */
-    private suspend fun uploadImage(
-        bytes: ByteArray,
-        ext: String,
+    /**
+     * Streams a picked file to `/tmp/attache-<timestamp>-<4hex>-<name>` on the
+     * remote host, reading it a chunk at a time so a large video never has to
+     * fit in memory. The host acknowledges every write, which is both the
+     * progress shown and the brake that keeps a slow relay from buffering the
+     * whole file on the phone.
+     */
+    private suspend fun uploadFile(
+        source: org.attache.tmux.UploadSource,
         onProgress: (Long, Long) -> Unit = { _, _ -> },
     ): String? {
-        if (bytes.isEmpty()) return null
-        val total = bytes.size.toLong()
-        val safeExt = ext.lowercase().takeIf { it.matches(Regex("^[a-z0-9]{1,8}$")) } ?: "png"
+        // The name was made safe by safeRemoteName; checked again here
+        // because it goes into a single-quoted shell word.
+        val name = source.remoteName.takeIf { n -> n.isNotEmpty() && n.none { it == '\'' || it == '/' || it.isISOControl() } } ?: "file"
+        val total = source.size
         val ts = System.currentTimeMillis()
         val rand = "%04x".format(kotlin.random.Random.nextInt(0x10000))
-        val remotePath = "/tmp/attache-img-$ts-$rand.$safeExt"
+        val remotePath = "/tmp/attache-$ts-$rand-$name"
         val command = "if command -v perl >/dev/null 2>&1; then " +
             "perl -e '\$|=1; open(F,\">\",\$ARGV[0]) or exit 1; \$t=0; " +
             "while((\$n=sysread(STDIN,\$b,8192))>0){ syswrite(F,\$b)==\$n or exit 1; \$t+=\$n; print \"\$t\\n\"; } " +
             "close(F) or exit 1; print \"DONE:\$t\\n\"' '$remotePath'; " +
             "else cat > '$remotePath' && echo \"DONE:\$(wc -c < '$remotePath')\"; fi"
-        val channel = client?.openSession() ?: return null
+        val input = try {
+            source.open()
+        } catch (e: Exception) {
+            Timber.w(e, "uploadFile could not open the picked file")
+            null
+        } ?: return null
+        val channel = client?.openSession() ?: return null.also { input.close() }
         var completed = false
+
+        // What the progress bar is measured against: the size the provider
+        // gave, or, when it gave none, a bar that only says "going".
+        fun report(done: Long) = onProgress(if (total > 0) done.coerceIn(0L, total) else done, total)
         return try {
             if (!channel.requestExec(command)) return null
-            onProgress(0L, total)
+            report(0L)
             val confirmedBytes = java.util.concurrent.atomic.AtomicLong(0L)
             val doneBytes = CompletableDeferred<Long?>()
             val readerJob = scope.launch {
@@ -1111,7 +1128,7 @@ open class SSH : AbsTransport {
                             } else {
                                 line.toLongOrNull()?.let { acked ->
                                     confirmedBytes.set(acked)
-                                    onProgress(acked.coerceIn(0L, total), total)
+                                    report(acked)
                                 }
                             }
                             nl = lineBuf.indexOf('\n')
@@ -1130,18 +1147,17 @@ open class SSH : AbsTransport {
                 }
             }
             try {
-                var offset = 0
-                val chunkSize = 8192
+                val buffer = ByteArray(8192)
                 val maxInFlight = 65536L
-                while (offset < bytes.size) {
+                var sent = 0L
+                while (true) {
                     currentCoroutineContext().ensureActive()
-                    val end = (offset + chunkSize).coerceAtMost(bytes.size)
-                    channel.write(bytes.copyOfRange(offset, end))
-                    offset = end
-                    val sent = offset.toLong()
-                    if (confirmedBytes.get() == 0L) {
-                        onProgress((sent * 9 / 10).coerceAtMost(total), total)
-                    }
+                    val n = input.read(buffer)
+                    if (n < 0) break
+                    if (n == 0) continue
+                    channel.write(buffer.copyOf(n))
+                    sent += n
+                    if (confirmedBytes.get() == 0L) report(sent * 9 / 10)
                     var waitedMs = 0
                     while (sent - confirmedBytes.get() > maxInFlight && waitedMs < 400) {
                         delay(10)
@@ -1151,24 +1167,27 @@ open class SSH : AbsTransport {
                 }
                 channel.sendEof()
                 val written = withTimeoutOrNull(15_000L) { doneBytes.await() }
-                if (written == total) {
-                    onProgress(total, total)
+                // An empty file is a file too; a short write is not.
+                if (written == sent && (total < 0 || sent == total)) {
+                    onProgress(sent, if (total > 0) total else sent)
                     completed = true
                     remotePath
                 } else {
+                    Timber.w("uploadFile wrote %s of %s bytes (expected %s): %s", written, sent, total, remotePath)
                     null
                 }
             } finally {
                 readerJob.cancel()
             }
         } catch (e: CancellationException) {
-            Timber.i("uploadImage cancelled: %s", remotePath)
+            Timber.i("uploadFile cancelled: %s", remotePath)
             throw e
         } catch (e: Exception) {
             currentCoroutineContext().ensureActive()
-            Timber.w(e, "uploadImage failed: %s", remotePath)
+            Timber.w(e, "uploadFile failed: %s", remotePath)
             null
         } finally {
+            runCatching { input.close() }
             channel.close()
             if (!completed) {
                 scope.launch { runOnce("rm -f '$remotePath'") }

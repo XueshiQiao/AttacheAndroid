@@ -111,8 +111,7 @@ object TmuxTrial {
     private const val ATTACH_FLAGS =
         "case \"\$(tmux -V 2>/dev/null)\" in 'tmux 1.'*|'tmux 2.'*|'tmux 3.0'*|'tmux 3.1'*) F= ;; *) F='-f no-output,ignore-size' ;; esac"
 
-    fun controlCommand(t: Target) =
-        "export $PATH_SETUP; $ORPHAN_REAP; $ATTACH_FLAGS; exec tmux -u ${t.socketArg}-C new-session -A \$F -s '${t.session}'"
+    fun controlCommand(t: Target) = "export $PATH_SETUP; $ORPHAN_REAP; $ATTACH_FLAGS; exec tmux -u ${t.socketArg}-C new-session -A \$F -s '${t.session}'"
 
     fun attachCommand(t: Target) = "export $PATH_SETUP; exec tmux ${t.socketArg}new-session -A -s '${t.session}'"
 }
@@ -296,9 +295,9 @@ class TmuxControl(
     /** Runs one shell command and hands its stdout over chunk by chunk until
      * it exits or the caller is cancelled; false if it could not start. */
     private val stream: suspend (String, suspend (ByteArray) -> Unit) -> Boolean = { _, _ -> false },
-    /** Uploads image bytes with the given extension to `/tmp` on the remote
-     * host and returns its remote path, or null on failure. */
-    private val upload: suspend (ByteArray, String, (Long, Long) -> Unit) -> String? = { _, _, _ -> null },
+    /** Streams a file to `/tmp` on the remote host and returns its remote
+     * path, or null on failure. */
+    private val upload: suspend (UploadSource, (Long, Long) -> Unit) -> String? = { _, _ -> null },
     /** Streams a remote file into the given OutputStream with byte progress. */
     private val download: suspend (String, java.io.OutputStream, (Long, Long) -> Unit) -> Boolean = { _, _, _ -> false },
     /** Application context so pushed files download in the background service even when UI is backgrounded. */
@@ -322,6 +321,7 @@ class TmuxControl(
     val completedDownloads: SharedFlow<LocalInboxFile> = _completedDownloads.asSharedFlow()
 
     @Volatile private var currentDownloadJob: Job? = null
+
     @Volatile private var currentDownloadPath: String? = null
     private val downloadQueue = Channel<String>(Channel.UNLIMITED)
     private val activeOrQueuedPaths = java.util.Collections.synchronizedSet(linkedSetOf<String>())
@@ -723,7 +723,18 @@ class TmuxControl(
         bytes: ByteArray,
         ext: String,
         onProgress: (uploadedBytes: Long, totalBytes: Long) -> Unit = { _, _ -> },
-    ): String? = upload(bytes, ext, onProgress)
+    ): String? {
+        if (bytes.isEmpty()) return null
+        val safeExt = ext.lowercase().takeIf { it.matches(Regex("^[a-z0-9]{1,8}$")) } ?: "png"
+        return upload(UploadSource("image.$safeExt", bytes.size.toLong()) { bytes.inputStream() }, onProgress)
+    }
+
+    /** Sends any file — a photo, a video, a PDF — to `/tmp` on the host,
+     * read a chunk at a time, and answers its path there. */
+    suspend fun uploadFile(
+        source: UploadSource,
+        onProgress: (uploadedBytes: Long, totalBytes: Long) -> Unit = { _, _ -> },
+    ): String? = upload(source, onProgress)
 
     suspend fun downloadRemoteFile(
         remotePath: String,
@@ -992,7 +1003,7 @@ class TmuxControl(
         if (installed == null || AttacheCliBundle.older(installed, bundled)) {
             val build = AttacheCliBundle.buildFor(field("OS"), field("ARCH")) ?: return null
             val bytes = AttacheCliBundle.binary(context, build) ?: return null
-            val uploaded = upload(bytes, "bin") { _, _ -> } ?: return null
+            val uploaded = upload(UploadSource("attache-cli.bin", bytes.size.toLong()) { bytes.inputStream() }) { _, _ -> } ?: return null
             val q = { p: String -> "'" + p.replace("'", "'\"'\"'") + "'" }
             val moved = exec(
                 "mkdir -p ${q(binDir)} && mv -f ${q(uploaded)} ${q("$path.new")} && chmod 755 ${q("$path.new")} && " +
@@ -1662,7 +1673,6 @@ class TmuxControl(
                         blockIsOurs = blockGuard.split(' ').getOrNull(2) == "1"
                     }
 
-
                     REFRESH_ON.any { text.startsWith(it) } -> refreshRequests.trySend(Unit)
 
                     text.startsWith("%exit") -> Timber.i("tmux -C exited: %s", text)
@@ -1670,7 +1680,6 @@ class TmuxControl(
             }
         }
     }
-
 
     private suspend fun drainStderr() {
         val text = ByteArrayOutputStream()

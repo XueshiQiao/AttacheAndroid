@@ -1,3 +1,20 @@
+/*
+ * ConnectBot: simple, powerful, open-source SSH client for Android
+ * Copyright 2026 Kenny Root
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
 package org.attache.tmux
 
 import android.content.Context
@@ -74,6 +91,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.LineHeightStyle
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -547,15 +565,42 @@ fun AttacheToolbarStyleDialog(
 const val MAX_ATTACHED_IMAGES = 5
 
 /**
- * Represents an image picked by the user and staged in the thumbnail preview strip
- * directly above the expanded input bar until the user taps `[发送 ↵]`.
+ * A photo, video or any other file picked by the user and staged in the
+ * thumbnail preview strip directly above the input until it is sent; its
+ * remote path then goes into the prompt.
  */
 data class PendingImageAttachment(
     val id: Long,
     val thumbnail: ImageBitmap?,
     val remotePath: String? = null,
     val progressFraction: Float = 0f,
+    /** The file's own name, shown in place of a picture when it has none. */
+    val name: String? = null,
+    val isImage: Boolean = true,
+    val isVideo: Boolean = false,
 )
+
+/** The strip's card for [picked], before it has been uploaded. */
+fun PickedFile.toPendingAttachment(id: Long) = PendingImageAttachment(
+    id = id,
+    thumbnail = thumbnail,
+    remotePath = null,
+    progressFraction = 0.02f,
+    name = name,
+    isImage = isImage,
+    isVideo = isVideo,
+)
+
+/** What a message's attachments are called in a notice: "2 images", "1 file". */
+fun describeAttachments(items: List<PendingImageAttachment>): String {
+    val n = items.size
+    val noun = when {
+        items.all { it.isImage } -> "image"
+        items.all { it.isVideo } -> "video"
+        else -> "file"
+    }
+    return "$n $noun${if (n == 1) "" else "s"}"
+}
 
 fun decodeImageThumbnail(bytes: ByteArray, maxDimPx: Int = 180): ImageBitmap? = runCatching {
     val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
@@ -832,16 +877,40 @@ private fun InlineVoiceTextInputBar(
                         if (item.thumbnail != null) {
                             Image(
                                 bitmap = item.thumbnail,
-                                contentDescription = "已选图片 #${index + 1}",
+                                contentDescription = item.name ?: "已选附件 #${index + 1}",
                                 contentScale = ContentScale.Crop,
                                 modifier = Modifier.fillMaxSize(),
                             )
+                            if (item.isVideo) {
+                                Text(
+                                    text = "▶",
+                                    color = Color.White,
+                                    fontSize = 16.sp,
+                                    modifier = Modifier.align(Alignment.Center),
+                                )
+                            }
                         } else {
-                            Box(
-                                contentAlignment = Alignment.Center,
-                                modifier = Modifier.fillMaxSize(),
+                            // A file with no picture: its icon and its name,
+                            // so two PDFs can be told apart before sending.
+                            Column(
+                                verticalArrangement = Arrangement.Center,
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(horizontal = 3.dp),
                             ) {
-                                Text(text = "🖼", fontSize = 18.sp)
+                                Text(text = if (item.isImage) "🖼" else if (item.isVideo) "🎬" else "📄", fontSize = 16.sp)
+                                item.name?.let {
+                                    Text(
+                                        text = it,
+                                        color = if (isDark) Color(0xFFC9D1D9) else Color(0xFF1E293B),
+                                        fontSize = 8.sp,
+                                        lineHeight = 9.sp,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                        textAlign = TextAlign.Center,
+                                    )
+                                }
                             }
                         }
 
@@ -925,7 +994,7 @@ private fun InlineVoiceTextInputBar(
                                 if (isFull) {
                                     Toast.makeText(
                                         context,
-                                        "最多同时添加 $MAX_ATTACHED_IMAGES 张图片",
+                                        "最多同时添加 $MAX_ATTACHED_IMAGES 个附件",
                                         Toast.LENGTH_SHORT,
                                     ).show()
                                 } else {
@@ -1098,7 +1167,7 @@ private fun InlineVoiceTextInputBar(
                         if (pendingImages.size >= MAX_ATTACHED_IMAGES) {
                             Toast.makeText(
                                 context,
-                                "最多同时添加 $MAX_ATTACHED_IMAGES 张图片",
+                                "最多同时添加 $MAX_ATTACHED_IMAGES 个附件",
                                 Toast.LENGTH_SHORT,
                             ).show()
                         } else {

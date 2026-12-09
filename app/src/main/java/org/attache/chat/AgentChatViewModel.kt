@@ -17,7 +17,7 @@
 
 package org.attache.chat
 
-import android.content.ContentResolver
+import android.content.Context
 import android.net.Uri
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
@@ -41,7 +41,9 @@ import kotlinx.coroutines.withContext
 import org.attache.tmux.MAX_ATTACHED_IMAGES
 import org.attache.tmux.PendingImageAttachment
 import org.attache.tmux.TmuxControl
-import org.attache.tmux.decodeImageThumbnail
+import org.attache.tmux.describeAttachments
+import org.attache.tmux.describePickedFile
+import org.attache.tmux.toPendingAttachment
 import org.connectbot.data.EntityIds
 import org.connectbot.di.CoroutineDispatchers
 import org.connectbot.service.TerminalManager
@@ -303,11 +305,11 @@ class AgentChatViewModel @Inject constructor(
         val tmux = control ?: return
         val state = _uiState.value
         if (state.images.any { it.remotePath == null }) {
-            _uiState.update { it.copy(notice = "Wait for the images to finish uploading") }
+            _uiState.update { it.copy(notice = "Wait for the attachments to finish uploading") }
             return
         }
-        // Image paths first, as the terminal mode sends them: Claude Code
-        // reads an image from a path in the prompt.
+        // Paths first, as the terminal mode sends them: Claude Code reads an
+        // image from a path in the prompt, and any other file by its path.
         val paths = state.images.mapNotNull { it.remotePath }
         val body = (paths + listOfNotNull(words.ifEmpty { null })).joinToString(" ")
         if (body.isEmpty()) return
@@ -315,7 +317,7 @@ class AgentChatViewModel @Inject constructor(
             _uiState.update { it.copy(notice = "Answer the question first") }
             return
         }
-        val shown = if (paths.isEmpty()) words else listOf(words, "(${paths.size} image${if (paths.size == 1) "" else "s"})").filter { it.isNotEmpty() }.joinToString(" ")
+        val shown = if (paths.isEmpty()) words else listOf(words, "(${describeAttachments(state.images)})").filter { it.isNotEmpty() }.joinToString(" ")
         val pending = PendingMessage(
             id = nextPendingId++,
             text = shown,
@@ -371,47 +373,28 @@ class AgentChatViewModel @Inject constructor(
     }
 
     /**
-     * Uploads picked images to `/tmp` on the host, the way the terminal
-     * mode's image key does, one at a time with their progress shown.
+     * Uploads picked photos, videos and other files to `/tmp` on the host,
+     * the way the terminal mode's image key does, one at a time with their
+     * progress shown. Each is read a chunk at a time while it is sent, so a
+     * long video is never held in memory whole.
      */
-    fun attachImages(resolver: ContentResolver, uris: List<Uri>) {
+    fun attachFiles(context: Context, uris: List<Uri>) {
         val tmux = control ?: return
         val room = (MAX_ATTACHED_IMAGES - _uiState.value.images.size).coerceAtLeast(0)
         if (uris.size > room) {
-            _uiState.update { it.copy(notice = "At most $MAX_ATTACHED_IMAGES images per message") }
+            _uiState.update { it.copy(notice = "At most $MAX_ATTACHED_IMAGES attachments per message") }
         }
         val accepted = uris.take(room)
         if (accepted.isEmpty()) return
+        val app = context.applicationContext
         viewModelScope.launch {
             val staged = withContext(dispatchers.io) {
-                accepted.mapNotNull { uri ->
-                    val bytes = try {
-                        resolver.openInputStream(uri)?.use { it.readBytes() }
-                    } catch (e: Exception) {
-                        Timber.w(e, "could not read a picked image")
-                        null
-                    }
-                    if (bytes == null || bytes.isEmpty()) return@mapNotNull null
-                    val ext = when (resolver.getType(uri)) {
-                        "image/jpeg" -> "jpg"
-                        "image/webp" -> "webp"
-                        "image/gif" -> "gif"
-                        else -> "png"
-                    }
-                    Triple(nextImageId++, bytes to ext, decodeImageThumbnail(bytes))
-                }
+                accepted.map { uri -> nextImageId++ to describePickedFile(app, uri) }
             }
-            if (staged.isEmpty()) {
-                _uiState.update { it.copy(notice = "Could not read the image") }
-                return@launch
-            }
-            _uiState.update { s ->
-                s.copy(images = s.images + staged.map { (id, _, thumb) -> PendingImageAttachment(id, thumb, null, 0.02f) })
-            }
-            for ((id, payload, _) in staged) {
-                val (bytes, ext) = payload
+            _uiState.update { s -> s.copy(images = s.images + staged.map { (id, picked) -> picked.toPendingAttachment(id) }) }
+            for ((id, picked) in staged) {
                 val path = try {
-                    tmux.uploadImage(bytes, ext) { done, total ->
+                    tmux.uploadFile(picked.source(app.contentResolver)) { done, total ->
                         val fraction = if (total > 0) (done.toFloat() / total).coerceIn(0.02f, 0.99f) else 0.5f
                         _uiState.update { s -> s.copy(images = s.images.map { if (it.id == id) it.copy(progressFraction = fraction) else it }) }
                     }
@@ -421,7 +404,7 @@ class AgentChatViewModel @Inject constructor(
                 }
                 _uiState.update { s ->
                     if (path == null) {
-                        s.copy(images = s.images.filterNot { it.id == id }, notice = "Could not upload an image")
+                        s.copy(images = s.images.filterNot { it.id == id }, notice = "Could not upload ${picked.name}")
                     } else {
                         s.copy(images = s.images.map { if (it.id == id) it.copy(remotePath = path, progressFraction = 1f) else it })
                     }
@@ -674,7 +657,11 @@ class AgentChatViewModel @Inject constructor(
                 panel = if (s.agent != null && phase != AgentPhase.NEEDS_YOU && phase != AgentPhase.WORKING) reading.panel else null,
                 suggestion = if (s.agent != null && phase != AgentPhase.NEEDS_YOU && phase != AgentPhase.WORKING &&
                     reading.panel == null
-                ) reading.suggestion else null,
+                ) {
+                    reading.suggestion
+                } else {
+                    null
+                },
             )
         }
     }

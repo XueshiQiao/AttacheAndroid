@@ -547,6 +547,9 @@ fun AttacheFileInboxDialog(
     onCancelDownload: () -> Unit,
     onDismiss: () -> Unit,
     onShowMessage: (String) -> Unit,
+    /** Opens the system file chooser to send a file the other way, to the
+     * host; null where there is no input to attach it to. */
+    onSendFile: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -691,6 +694,11 @@ fun AttacheFileInboxDialog(
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
+                    }
+                    if (onSendFile != null && control != null) {
+                        TextButton(onClick = onSendFile, modifier = Modifier.testTag("inboxSendFile")) {
+                            Text("发文件到电脑")
+                        }
                     }
                     TextButton(onClick = onDismiss) {
                         Text("关闭")
