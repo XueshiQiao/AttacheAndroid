@@ -27,6 +27,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -35,6 +36,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Computer
@@ -48,6 +50,7 @@ import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.LinkOff
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
@@ -89,6 +92,7 @@ import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.attache.chat.HostOpenMode
 import org.attache.chat.ModeChooserDialog
 import org.attache.tailscale.TailscaleStatusBadge
 import org.attache.tmux.TmuxTrial
@@ -262,17 +266,31 @@ fun HostListScreen(
 
     // Attaché: a tmux host can open as the terminal or as the chat mode.
     // Every other host goes straight to the terminal, as it always has.
+    // A tap on the row opens it the way it was opened last; the chooser
+    // is only for the first time. The row's own two buttons open either.
+    var lastModes by remember { mutableStateOf<Map<UUID, HostOpenMode.Mode>>(emptyMap()) }
+    LaunchedEffect(Unit) {
+        lastModes = withContext(Dispatchers.IO) { HostOpenMode.all(context) }
+    }
+    val openAs = { host: Host, mode: HostOpenMode.Mode ->
+        lastModes = lastModes + (host.id to mode)
+        scope.launch(Dispatchers.IO) { HostOpenMode.remember(context, host.id, mode) }
+        when (mode) {
+            HostOpenMode.Mode.TERMINAL -> onNavigateToConsole(host)
+            HostOpenMode.Mode.CHAT -> onNavigateToChat(host)
+        }
+    }
     var modeChoiceHost by remember { mutableStateOf<Host?>(null) }
     modeChoiceHost?.let { host ->
         ModeChooserDialog(
             hostName = host.nickname,
             onTerminal = {
                 modeChoiceHost = null
-                onNavigateToConsole(host)
+                openAs(host, HostOpenMode.Mode.TERMINAL)
             },
             onChat = {
                 modeChoiceHost = null
-                onNavigateToChat(host)
+                openAs(host, HostOpenMode.Mode.CHAT)
             },
             onDismiss = { modeChoiceHost = null },
         )
@@ -283,11 +301,15 @@ fun HostListScreen(
         makingShortcut = makingShortcut,
         onNavigateToConsole = { host ->
             if (TmuxTrial.targetFor(host.nickname) != null) {
-                modeChoiceHost = host
+                val last = lastModes[host.id]
+                if (last != null) openAs(host, last) else modeChoiceHost = host
             } else {
                 onNavigateToConsole(host)
             }
         },
+        isTmuxHost = { host -> TmuxTrial.targetFor(host.nickname) != null },
+        lastMode = { host -> lastModes[host.id] },
+        onOpenAs = openAs,
         onSelectShortcut = { host -> shortcutHost = host },
         onNavigateToEditHost = onNavigateToEditHost,
         onNavigateToSettings = onNavigateToSettings,
@@ -332,6 +354,9 @@ fun HostListScreenContent(
     onSelectShortcut: (Host) -> Unit = {},
     onExportHosts: () -> Unit = {},
     onImportHosts: () -> Unit = {},
+    isTmuxHost: (Host) -> Boolean = { false },
+    lastMode: (Host) -> HostOpenMode.Mode? = { null },
+    onOpenAs: (Host, HostOpenMode.Mode) -> Unit = { _, _ -> },
 ) {
     var showMenu by remember { mutableStateOf(false) }
     var showDisconnectAllDialog by remember { mutableStateOf(false) }
@@ -522,6 +547,11 @@ fun HostListScreenContent(
                                 onDisconnect = { onDisconnectHost(host) },
                                 onDelete = { onDeleteHost(host) },
                                 makingShortcut = makingShortcut,
+                                openModes = if (isTmuxHost(host)) {
+                                    OpenModes(lastMode(host)) { mode -> onOpenAs(host, mode) }
+                                } else {
+                                    null
+                                },
                             )
                         }
                     }
@@ -555,6 +585,7 @@ private fun HostListItem(
     modifier: Modifier = Modifier,
     makingShortcut: Boolean = false,
     disconnectReason: DisconnectReason? = null,
+    openModes: OpenModes? = null,
 ) {
     var showMenu by remember { mutableStateOf(false) }
     var showDeleteDialog by remember { mutableStateOf(false) }
@@ -675,82 +706,85 @@ private fun HostListItem(
             },
             trailingContent = {
                 if (!makingShortcut) {
-                    Box {
-                        IconButton(
-                            onClick = { showMenu = true },
-                            modifier = Modifier.testTag(HostListTestTags.itemMenuButton(host.id)),
-                        ) {
-                            Icon(Icons.Default.MoreVert, contentDescription = stringResource(R.string.button_host_options))
-                        }
-                        DropdownMenu(
-                            expanded = showMenu,
-                            onDismissRequest = { showMenu = false },
-                        ) {
-                            DropdownMenuItem(
-                                text = { Text(stringResource(R.string.list_host_edit)) },
-                                onClick = {
-                                    showMenu = false
-                                    onEdit()
-                                },
-                                leadingIcon = {
-                                    Icon(Icons.Default.Edit, null)
-                                },
-                            )
-                            if (host.protocol == "ssh") {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (openModes != null) OpenModeButtons(openModes)
+                        Box {
+                            IconButton(
+                                onClick = { showMenu = true },
+                                modifier = Modifier.testTag(HostListTestTags.itemMenuButton(host.id)),
+                            ) {
+                                Icon(Icons.Default.MoreVert, contentDescription = stringResource(R.string.button_host_options))
+                            }
+                            DropdownMenu(
+                                expanded = showMenu,
+                                onDismissRequest = { showMenu = false },
+                            ) {
                                 DropdownMenuItem(
-                                    text = { Text(stringResource(R.string.list_host_portforwards)) },
+                                    text = { Text(stringResource(R.string.list_host_edit)) },
                                     onClick = {
                                         showMenu = false
-                                        onPortForwards()
+                                        onEdit()
                                     },
                                     leadingIcon = {
-                                        Icon(Icons.Default.Link, null)
+                                        Icon(Icons.Default.Edit, null)
+                                    },
+                                )
+                                if (host.protocol == "ssh") {
+                                    DropdownMenuItem(
+                                        text = { Text(stringResource(R.string.list_host_portforwards)) },
+                                        onClick = {
+                                            showMenu = false
+                                            onPortForwards()
+                                        },
+                                        leadingIcon = {
+                                            Icon(Icons.Default.Link, null)
+                                        },
+                                    )
+                                }
+                                DropdownMenuItem(
+                                    text = { Text(stringResource(R.string.list_host_duplicate)) },
+                                    onClick = {
+                                        showMenu = false
+                                        onDuplicate()
+                                    },
+                                    leadingIcon = {
+                                        Icon(Icons.Default.ContentCopy, null)
+                                    },
+                                )
+                                if (host.protocol == "ssh") {
+                                    DropdownMenuItem(
+                                        text = { Text(stringResource(R.string.list_host_forget_keys)) },
+                                        onClick = {
+                                            showMenu = false
+                                            showForgetHostKeysDialog = true
+                                        },
+                                        leadingIcon = {
+                                            Icon(Icons.Default.Key, null)
+                                        },
+                                    )
+                                }
+                                DropdownMenuItem(
+                                    text = { Text(stringResource(R.string.list_host_disconnect)) },
+                                    onClick = {
+                                        showMenu = false
+                                        showDisconnectDialog = true
+                                    },
+                                    enabled = connectionState == ConnectionState.CONNECTED,
+                                    leadingIcon = {
+                                        Icon(Icons.Default.LinkOff, null)
+                                    },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text(stringResource(R.string.list_host_delete)) },
+                                    onClick = {
+                                        showMenu = false
+                                        showDeleteDialog = true
+                                    },
+                                    leadingIcon = {
+                                        Icon(Icons.Default.Delete, null)
                                     },
                                 )
                             }
-                            DropdownMenuItem(
-                                text = { Text(stringResource(R.string.list_host_duplicate)) },
-                                onClick = {
-                                    showMenu = false
-                                    onDuplicate()
-                                },
-                                leadingIcon = {
-                                    Icon(Icons.Default.ContentCopy, null)
-                                },
-                            )
-                            if (host.protocol == "ssh") {
-                                DropdownMenuItem(
-                                    text = { Text(stringResource(R.string.list_host_forget_keys)) },
-                                    onClick = {
-                                        showMenu = false
-                                        showForgetHostKeysDialog = true
-                                    },
-                                    leadingIcon = {
-                                        Icon(Icons.Default.Key, null)
-                                    },
-                                )
-                            }
-                            DropdownMenuItem(
-                                text = { Text(stringResource(R.string.list_host_disconnect)) },
-                                onClick = {
-                                    showMenu = false
-                                    showDisconnectDialog = true
-                                },
-                                enabled = connectionState == ConnectionState.CONNECTED,
-                                leadingIcon = {
-                                    Icon(Icons.Default.LinkOff, null)
-                                },
-                            )
-                            DropdownMenuItem(
-                                text = { Text(stringResource(R.string.list_host_delete)) },
-                                onClick = {
-                                    showMenu = false
-                                    showDeleteDialog = true
-                                },
-                                leadingIcon = {
-                                    Icon(Icons.Default.Delete, null)
-                                },
-                            )
                         }
                     }
                 }
@@ -1062,4 +1096,31 @@ private fun StartupKeyPasswordDialog(
         isError = wrongPassword,
         isPassword = true,
     )
+}
+
+/** A tmux host's row: what a tap on it opens, and the two ways to open it. */
+data class OpenModes(val last: HostOpenMode.Mode?, val open: (HostOpenMode.Mode) -> Unit)
+
+/** The terminal and the chat mode, a tap each. The one a tap on the row
+ * opens is drawn in the accent colour, so the row says what it will do. */
+@Composable
+private fun OpenModeButtons(modes: OpenModes) {
+    val accent = MaterialTheme.colorScheme.primary
+    val plain = MaterialTheme.colorScheme.onSurfaceVariant
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        IconButton(onClick = { modes.open(HostOpenMode.Mode.TERMINAL) }) {
+            Icon(
+                Icons.Default.Terminal,
+                contentDescription = "Open as terminal",
+                tint = if (modes.last == HostOpenMode.Mode.TERMINAL) accent else plain,
+            )
+        }
+        IconButton(onClick = { modes.open(HostOpenMode.Mode.CHAT) }) {
+            Icon(
+                Icons.AutoMirrored.Filled.Chat,
+                contentDescription = "Open as chat",
+                tint = if (modes.last == HostOpenMode.Mode.CHAT) accent else plain,
+            )
+        }
+    }
 }
