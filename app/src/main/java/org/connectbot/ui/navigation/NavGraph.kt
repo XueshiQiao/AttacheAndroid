@@ -33,6 +33,7 @@ import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.navArgument
+import androidx.navigation.navOptions
 import org.attache.chat.AgentChatScreen
 import org.attache.chat.AgentChatViewModel
 import org.attache.chat.AgentListScreen
@@ -191,8 +192,16 @@ fun ConnectBotNavHost(
                             chatHostId?.let { navController.navigateToConsole(UUID.fromString(it)) }
                         },
                         onOpenAgent = { agent ->
+                            // In place of the list rather than on top of it:
+                            // the chat page's drawer is the same list, a swipe
+                            // away, so Back from a chat goes home instead of
+                            // to a second copy of it (the owner's call,
+                            // 2026-12-10).
                             val paneNumber = agent.paneId.removePrefix("%")
-                            navController.navigateSafely("${NavDestinations.CHAT}/$chatHostId/$paneNumber")
+                            navController.navigateSafely(
+                                "${NavDestinations.CHAT}/$chatHostId/$paneNumber",
+                                navOptions { popUpTo("${NavDestinations.CHAT}/{${NavArgs.HOST_ID}}") { inclusive = true } },
+                            )
                         },
                     )
                 }
@@ -214,8 +223,8 @@ fun ConnectBotNavHost(
                         },
                         onOpenAgent = { agent ->
                             // In place of this chat rather than on top of it, so
-                            // Back still leads to the agent list however many
-                            // agents were switched between.
+                            // Back still leads home however many agents were
+                            // switched between.
                             val paneNumber = agent.paneId.removePrefix("%")
                             navController.navigate("${NavDestinations.CHAT}/$chatHostId/$paneNumber") {
                                 popUpTo("${NavDestinations.CHAT}/{${NavArgs.HOST_ID}}/{${AgentChatViewModel.PANE_ARG}}") {

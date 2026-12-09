@@ -299,9 +299,9 @@ class MainActivity : AppCompatActivity() {
                 }
             }
 
-            // A tapped agent notification opens that agent's chat over its
-            // host's agent list, so Back leads where it would had the person
-            // got there by hand.
+            // A tapped agent notification opens that agent's chat straight
+            // over the home page, so Back leads where it would had the person
+            // got there by hand (the agent list is not kept under a chat).
             LaunchedEffect(pendingAgent, appUiState, isAuthenticated) {
                 val (host, pane) = pendingAgent ?: return@LaunchedEffect
                 if (appUiState is AppUiState.Ready && (!authOnLaunchEnabled || isAuthenticated)) {
@@ -309,10 +309,9 @@ class MainActivity : AppCompatActivity() {
                     kotlinx.coroutines.delay(16L)
                     pendingAgent = null
                     runCatching {
-                        navController.navigate("${NavDestinations.CHAT}/$host") {
+                        navController.navigate("${NavDestinations.CHAT}/$host/${pane.removePrefix("%")}") {
                             popUpTo(navController.graph.startDestinationId)
                         }
-                        navController.navigate("${NavDestinations.CHAT}/$host/${pane.removePrefix("%")}")
                     }.onFailure { e -> Timber.e(e, "Failed to open the agent from its notification") }
                 }
             }
