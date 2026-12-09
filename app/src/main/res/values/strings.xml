@@ -2432,4 +2432,64 @@
     <string name="keyboard_builtin_presets_help">Built-in presets stay unchanged. Editing creates your own copy.</string>
     <!-- Badge distinguishing an immutable keyboard template from a saved layout. -->
     <string name="keyboard_builtin_preset">Built-in preset</string>
+    <!-- Chat mode, the card under each of an agent's turns, collapsed line: the person stopped the agent; %1$s is how long it had run, such as "3m12s". (A turn that finished shows only the length.) -->
+    <string name="chat_turn_stopped_after">stopped after %1$s</string>
+    <!-- Chat mode, turn card while the agent still works: %1$s is a spinner character, %2$s how long so far, such as "1m02s". -->
+    <string name="chat_turn_working">%1$s working %2$s</string>
+    <!-- Chat mode, turn card while the agent still works: tokens sent to the model so far; %1$s is a short count such as "1.2M". -->
+    <string name="chat_turn_input">in %1$s</string>
+    <!-- Chat mode, turn card, a small solid orange badge: one request of the turn found the prompt cache gone and paid to send everything again. -->
+    <string name="chat_turn_cache_lost">cache lost</string>
+    <!-- Chat mode, turn card, a small solid orange badge: %1$d requests of the turn found the prompt cache gone. -->
+    <string name="chat_turn_cache_lost_times">cache lost %1$d×</string>
+    <!-- Chat mode, turn card, collapsed line: the share of the input read back from the prompt cache; %1$d is a percentage. -->
+    <string name="chat_turn_cached">%1$d%% cached</string>
+    <!-- Chat mode, turn card: a number of model requests, abbreviated to keep the card narrow. -->
+    <string name="chat_turn_requests_short" tools:ignore="PluralsCandidate">%1$d req</string>
+    <!-- Chat mode, the action on a turn card that copies what the agent said in that turn. -->
+    <string name="chat_turn_copy">Copy</string>
+    <!-- Chat mode: shown briefly after the agent's words in a turn were copied (only on Android versions without their own clipboard notice). -->
+    <string name="chat_turn_copied">Copied the turn\'s reply</string>
+    <!-- Chat mode: accessibility label for tapping a turn card to open or close its numbers. -->
+    <string name="chat_turn_toggle_details">Show or hide the turn\'s numbers</string>
+    <!-- Chat mode, opened turn card: a percentage value, such as "95%". -->
+    <string name="chat_turn_value_percent">%1$d%%</string>
+    <!-- Chat mode, opened turn card, value under "tools": how many tools ran (%1$d) and how many of them failed (%2$d). -->
+    <string name="chat_turn_value_tools_failed" tools:ignore="PluralsCandidate">%1$d, %2$d failed</string>
+    <!-- Chat mode, opened turn card, value under "files": files changed (%1$d), lines added (%2$d) and removed (%3$d). -->
+    <string name="chat_turn_value_files">%1$d · +%2$d −%3$d</string>
+    <!-- Chat mode, opened turn card, small grey label: the time the turn ended. -->
+    <string name="chat_turn_label_ended">ended</string>
+    <!-- Chat mode, opened turn card, small grey label: tokens sent to the model in the turn. -->
+    <string name="chat_turn_label_input">input</string>
+    <!-- Chat mode, opened turn card, small grey label: the share of the input read back from the prompt cache. -->
+    <string name="chat_turn_label_cached">cached</string>
+    <!-- Chat mode, opened turn card, small grey label: tokens the model wrote. -->
+    <string name="chat_turn_label_output">output</string>
+    <!-- Chat mode, opened turn card, small grey label: the model's writing speed in tokens per second. -->
+    <string name="chat_turn_label_rate">tok/s</string>
+    <!-- Chat mode, opened turn card, small grey label: what the turn cost at list price. -->
+    <string name="chat_turn_label_cost">cost</string>
+    <!-- Chat mode, opened turn card, small grey label: how many model requests the turn made. -->
+    <string name="chat_turn_label_requests">requests</string>
+    <!-- Chat mode, opened turn card, small grey label over a count such as "1 req": the requests that found the prompt cache gone. -->
+    <string name="chat_turn_label_cache_lost_on">cache lost on</string>
+    <!-- Chat mode, opened turn card, small grey label: how many tools the agent ran. -->
+    <string name="chat_turn_label_tools">tools</string>
+    <!-- Chat mode, opened turn card, small grey label: files changed in the turn. -->
+    <string name="chat_turn_label_files">files</string>
+    <!-- Chat mode, opened turn card, small grey label: tokens spent thinking. -->
+    <string name="chat_turn_label_thinking">thinking</string>
+    <!-- Chat mode, opened turn card, small grey label: tokens written to the prompt cache. -->
+    <string name="chat_turn_label_cache_written">cache written</string>
+    <!-- Chat mode, opened turn card, small grey label: time spent waiting on the model. -->
+    <string name="chat_turn_label_model_time">model time</string>
+    <!-- Chat mode, opened turn card, small grey label over the full id of the model that wrote the reply. -->
+    <string name="chat_turn_label_model">model</string>
+    <!-- Chat mode, the caption under one of the person's messages: which message of the conversation it is, such as "#12". -->
+    <string name="chat_message_number">#%1$d</string>
+    <!-- Chat mode, message caption in amber: the prompt cache had expired when this message was sent; %1$s is the time since the conversation last moved, such as "58m" or "2h". -->
+    <string name="chat_message_since_last">%1$s since last · cache expired</string>
+    <!-- Chat mode, message caption in amber: the prompt cache had expired when this message was sent, how long before is unknown. -->
+    <string name="chat_message_cache_expired">cache expired</string>
 </resources>

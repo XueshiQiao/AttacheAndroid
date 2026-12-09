@@ -152,6 +152,7 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
@@ -583,10 +584,11 @@ private fun subtitle(state: AgentChatUiState): String {
 internal fun Conversation(state: AgentChatUiState, follow: FollowState, onLoadEarlier: () -> Unit) {
     // Newest at the bottom: a reversed layout, so index 0 is the last row.
     val working = state.agent?.phase == AgentPhase.WORKING && !state.agentExited
-    val rows = remember(state.items, state.pending, state.earlierNotLoaded, working) {
+    val rows = remember(state.items, state.pending, state.earlierNotLoaded, working, state.status?.turn, state.status?.lastAt) {
         buildList<Any> {
             if (state.earlierNotLoaded) add(EarlierMarker)
-            addAll(WorkRuns.attach(PendingMessages.interleave(state.items, state.pending), working))
+            // Each turn ends with a line of its numbers, after its last row.
+            addAll(TurnFooters.insert(WorkRuns.attach(PendingMessages.interleave(state.items, state.pending), working), working, state.status))
         }.asReversed()
     }
     val listState = rememberLazyListState()
@@ -608,7 +610,9 @@ internal fun Conversation(state: AgentChatUiState, follow: FollowState, onLoadEa
             if (!scrolling) follow.stick = listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset < 80
         }
     }
-    val newest = rows.firstOrNull()?.let(::rowKey)
+    // The running turn's line stays the newest row while rows arrive above
+    // it, so the newest row that is not a turn's line counts too.
+    val newest = rows.firstOrNull()?.let(::rowKey) to rows.firstOrNull { it !is TurnFooter }?.let(::rowKey)
     LaunchedEffect(newest) {
         if (follow.stick && rows.isNotEmpty()) listState.animateScrollToItem(0)
     }
@@ -627,13 +631,15 @@ internal fun Conversation(state: AgentChatUiState, follow: FollowState, onLoadEa
                 when (row) {
                     is ChatItem.UserText -> UserBubble(
                         row.text,
-                        caption = if (row.queued) "Sent while it was working" else null,
+                        caption = messageCaption(row, if (row.queued) "Sent while it was working" else null),
                         modifier = Modifier.padding(top = TURN_GAP),
                     )
 
+                    is TurnFooter -> TurnFooterRow(row)
+
                     is PendingMessage -> UserBubble(
                         row.text,
-                        caption = if (row.unconfirmed) "Not confirmed yet — check the terminal" else "Sending…",
+                        caption = AnnotatedString(if (row.unconfirmed) "Not confirmed yet — check the terminal" else "Sending…"),
                         faded = true,
                         modifier = Modifier.padding(top = TURN_GAP),
                     )
@@ -781,6 +787,7 @@ private fun rowKey(row: Any): String = when (row) {
     // The line's own key: the same item before and after a run hangs on it.
     is MarkedText -> row.text.key
     is LooseRun -> row.key
+    is TurnFooter -> row.key
     else -> "earlier"
 }
 
@@ -1122,7 +1129,7 @@ internal class RowHold(
 }
 
 @Composable
-private fun UserBubble(text: String, modifier: Modifier = Modifier, caption: String? = null, faded: Boolean = false) {
+private fun UserBubble(text: String, modifier: Modifier = Modifier, caption: AnnotatedString? = null, faded: Boolean = false) {
     Column(horizontalAlignment = Alignment.End, modifier = modifier.fillMaxWidth()) {
         Surface(
             shape = RoundedCornerShape(16.dp, 16.dp, 4.dp, 16.dp),

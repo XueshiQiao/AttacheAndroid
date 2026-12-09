@@ -230,3 +230,18 @@ fun ChatTheme(content: @Composable () -> Unit) {
         }
     }
 }
+
+/** Whether the chat page is drawn dark, by its own page colour: a chat theme
+ * can be dark while the app is light, and the other way round. */
+@Composable
+internal fun chatIsDark(): Boolean = MaterialTheme.colorScheme.background.luminance() < 0.5f
+
+/** Louder than [chatAmber], for what cost money just now: a turn whose
+ * requests found the prompt cache gone. The TUI's `warn`. */
+@Composable
+internal fun chatWarn(): Color = if (chatIsDark()) Color(255, 150, 40) else Color(222, 100, 0)
+
+/** For quieter warnings, such as a message sent after the prompt cache had
+ * lapsed. The TUI's `amber`. */
+@Composable
+internal fun chatAmber(): Color = if (chatIsDark()) Color(226, 176, 90) else Color(160, 110, 20)

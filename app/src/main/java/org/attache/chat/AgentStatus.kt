@@ -40,6 +40,11 @@ data class AgentStatus(
     val cacheHitRatio: Double? = null,
     val limits: List<Limit> = emptyList(),
     val version: String? = null,
+    /** The latest record's time, epoch seconds: once the agent is done, when
+     * its last turn ended (attache-cli 0.3.27). */
+    val lastAt: Long? = null,
+    /** The running (or last) turn so far. */
+    val turn: TurnStats? = null,
 ) {
     /** A usage window, as used percent and when it resets (epoch seconds). */
     data class Limit(val label: String, val usedPercent: Int, val resetsAt: Long?)

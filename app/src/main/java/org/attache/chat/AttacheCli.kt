@@ -575,7 +575,16 @@ object AttacheCli {
     fun item(o: JSONObject): ChatItem? {
         val key = o.optString("key").ifEmpty { return null }
         return when (o.optString("type")) {
-            "user" -> ChatItem.UserText(key, o.optString("text"), queued = o.optBoolean("queued"))
+            "user" -> ChatItem.UserText(
+                key,
+                o.optString("text"),
+                queued = o.optBoolean("queued"),
+                at = o.optLongOrNull("at"),
+                previousAt = o.optLongOrNull("previous_at"),
+                cacheExpired = o.optBooleanOrNull("cache_expired"),
+                number = o.optLongOrNull("number"),
+                previousTurn = o.optJSONObject("previous_turn")?.let(::turn),
+            )
 
             "agent" -> ChatItem.AgentText(key, o.optString("text"))
 
@@ -641,7 +650,35 @@ object AttacheCli {
             }
         },
         version = o.optStringOrNull("version"),
+        lastAt = o.optLongOrNull("last_at"),
+        turn = o.optJSONObject("turn")?.let(::turn),
     )
+
+    /** A turn's numbers, `previous_turn` on a person's message or `turn` on
+     * the status line. What is absent, or not a count, reads as 0, as in the
+     * TUI's `Turn::parse`, so a host one release behind shows less. */
+    fun turn(o: JSONObject): TurnStats {
+        fun n(k: String): Long = if (o.isNull(k)) 0L else o.optLong(k, 0L).coerceAtLeast(0L)
+        return TurnStats(
+            requests = n("requests"),
+            input = n("input"),
+            cacheRead = n("cache_read"),
+            cacheWrite = n("cache_write"),
+            cacheLost = n("cache_lost"),
+            output = n("output"),
+            thinking = n("thinking"),
+            timedOutput = n("timed_output"),
+            modelMs = n("model_ms"),
+            tools = n("tools"),
+            toolsFailed = n("tools_failed"),
+            files = n("files"),
+            added = n("added"),
+            removed = n("removed"),
+            interrupted = o.optBoolean("interrupted"),
+            costUsd = if (o.isNull("cost_usd")) null else o.optDouble("cost_usd").takeIf { !it.isNaN() && it >= 0.0 },
+            replyModel = o.optStringOrNull("reply_model"),
+        )
+    }
 
     private val PANE = Regex("^%\\d+$")
     private val ID = Regex("^[A-Za-z0-9_-]{1,128}$")
@@ -659,4 +696,6 @@ object AttacheCli {
     private fun JSONObject.optStringOrNull(k: String): String? = if (has(k) && !isNull(k)) optString(k).ifEmpty { null } else null
 
     private fun JSONObject.optLongOrNull(k: String): Long? = if (has(k) && !isNull(k)) optLong(k) else null
+
+    private fun JSONObject.optBooleanOrNull(k: String): Boolean? = if (has(k) && !isNull(k)) optBoolean(k) else null
 }

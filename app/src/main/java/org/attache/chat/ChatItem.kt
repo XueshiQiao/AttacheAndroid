@@ -21,7 +21,26 @@ package org.attache.chat
 sealed interface ChatItem {
     val key: String
 
-    data class UserText(override val key: String, val text: String, val queued: Boolean = false) : ChatItem
+    /** One of the person's messages. The rest beside [text] and [queued] is
+     * there where the transcript says (attache-cli 0.3.27 on) and null when
+     * an older attache-cli or the transcript does not. */
+    data class UserText(
+        override val key: String,
+        val text: String,
+        val queued: Boolean = false,
+        /** When it was sent, epoch seconds. */
+        val at: Long? = null,
+        /** When the conversation last moved before it: the end of the turn
+         * before, so of the turn [previousTurn] describes. */
+        val previousAt: Long? = null,
+        /** Claude only: the prompt cache had lapsed when it was sent. */
+        val cacheExpired: Boolean? = null,
+        /** Which of the person's messages it is in the file, from 1. */
+        val number: Long? = null,
+        /** What the turn before it cost and took; only on a message sent
+         * outside a turn, since a queued one is answered inside one. */
+        val previousTurn: TurnStats? = null,
+    ) : ChatItem
 
     /** What the agent said. [narration]: a line written along the way that
      * Claude Code files as a thinking block — it reads and carries its run
