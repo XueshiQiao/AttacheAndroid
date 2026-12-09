@@ -298,10 +298,17 @@ class AttacheCliTest {
     }
 
     @Test
-    fun windowTagsReadEveryWindowsIdsAndSkipWindowsWithNone() {
-        val read = AttacheCli.parseWindowTags(
-            listOf("@1\u0001a1,b2,a1", "@2\u0001", "@3\u0001bad id,c3", "garbage"),
+    fun theCardsLineGivesEachWindowsTagsAndEachPanesName() {
+        val read = AttacheCli.parseCards(
+            org.json.JSONObject(
+                """{"t":"cards","panes":[""" +
+                    """{"pane":"%1","window":"@1","name":null,"tags":["a1","b2","a1"]},""" +
+                    """{"pane":"%2","window":"@1","name":"我的","tags":["a1","b2"]},""" +
+                    """{"pane":"%3","window":"@3","name":"","tags":["bad id","c3"]},""" +
+                    """{"pane":"x","window":"y","name":"no","tags":["d4"]}]}""",
+            ),
         )
-        assertEquals(mapOf("@1" to listOf("a1", "b2"), "@3" to listOf("c3")), read)
+        assertEquals(mapOf("@1" to listOf("a1", "b2"), "@3" to listOf("c3")), read.tags)
+        assertEquals(mapOf("%2" to "我的"), read.names)
     }
 }

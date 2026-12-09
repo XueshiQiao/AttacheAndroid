@@ -73,6 +73,10 @@ data class Project(val id: String, val name: String, val path: String, val comma
  */
 data class WindowTag(val id: String, val name: String, val color: String)
 
+/** What attache-cli's cards say about a host's panes: each window's tags
+ * (window id → tag ids) and each name a person gave a pane (pane id → name). */
+data class Cards(val tags: Map<String, List<String>> = emptyMap(), val names: Map<String, String> = emptyMap())
+
 /** What `projects` answers: the saved ones, and the commands to offer when one is saved. */
 data class ProjectList(val projects: List<Project>, val commands: List<String>)
 
@@ -143,6 +147,7 @@ object AttacheCli {
     private val PROJECT_ID = Regex("[A-Za-z0-9_-]{1,128}")
     private val SESSION_ID = Regex("\\$\\d+")
     private val WINDOW_ID = Regex("@\\d+")
+    private val PANE_ID = Regex("%\\d+")
 
     /** "=" is the base64 of nothing, so an empty text still passes an argument. */
     private fun b64(text: String): String = android.util.Base64.encodeToString(text.toByteArray(), android.util.Base64.NO_WRAP).ifEmpty { "=" }
@@ -260,40 +265,43 @@ object AttacheCli {
     }
 
     /** Every window's tag ids on the server, keyed by window id; windows with
-     * none are absent. One `list-windows -a`, so every session's windows. */
+     * none are absent. From attache-cli's cards (`attache-cli cards`, 0.3.36,
+     * XueshiQiao/Attache#51): tmux holds no tags. */
     suspend fun windowTags(tmux: TmuxControl): Map<String, List<String>>? = try {
-        parseWindowTags(tmux.query("list-windows -a -F '#{window_id}\u0001#{@attache_tags}'"))
+        val line = lines(tmux, "cards")?.firstOrNull { it.contains("\"cards\"") } ?: return null
+        parseCards(JSONObject(line)).tags
     } catch (e: CancellationException) {
         throw e
     } catch (_: Exception) {
         null
     }
 
-    internal fun parseWindowTags(lines: List<String>): Map<String, List<String>> = lines.mapNotNull { line ->
-        val window = line.substringBefore('\u0001')
-        if (!WINDOW_ID.matches(window)) return@mapNotNull null
-        val ids = line.substringAfter('\u0001', "").split(',').filter { PROJECT_ID.matches(it) }.distinct()
-        if (ids.isEmpty()) null else window to ids
-    }.toMap()
+    /** The `cards` line of `agents --watch` (or of `attache-cli cards`):
+     * each window's tags and each name a person gave a pane. */
+    fun parseCards(event: JSONObject): Cards {
+        val tags = mutableMapOf<String, List<String>>()
+        val names = mutableMapOf<String, String>()
+        val rows = event.optJSONArray("panes")
+        for (i in 0 until (rows?.length() ?: 0)) {
+            val row = rows?.optJSONObject(i) ?: continue
+            val pane = row.optString("pane")
+            val window = row.optString("window")
+            val ids = row.optJSONArray("tags")
+            val kept = (0 until (ids?.length() ?: 0)).mapNotNull { ids?.optString(it)?.takeIf { id -> PROJECT_ID.matches(id) } }.distinct()
+            if (kept.isNotEmpty() && WINDOW_ID.matches(window)) tags[window] = kept
+            val name = if (row.isNull("name")) "" else row.optString("name")
+            if (name.isNotEmpty() && PANE_ID.matches(pane)) names[pane] = name
+        }
+        return Cards(tags, names)
+    }
 
-    /** Makes [window] carry exactly [ids], then tells every client a
-     * window's tags changed. False when tmux refused. */
+    /** Makes [window] carry exactly [ids], on attache-cli's cards; every
+     * client hears of it from its watch. False when refused. */
     suspend fun setWindowTags(tmux: TmuxControl, window: String, ids: List<String>): Boolean {
         if (!WINDOW_ID.matches(window)) return false
         val kept = ids.filter { PROJECT_ID.matches(it) }
-        return try {
-            if (kept.isEmpty()) {
-                tmux.query("set-option -wu -t $window @attache_tags")
-            } else {
-                tmux.query("set-option -w -t $window @attache_tags ${kept.joinToString(",")}")
-            }
-            tmux.query("set-option -g @attache_window_tags_rev ${System.currentTimeMillis()}")
-            true
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: Exception) {
-            false
-        }
+        val out = lines(tmux, "tag window $window ${kept.joinToString(",")}".trimEnd())
+        return tagRefusal(out, "set") == null
     }
 
     /** A new window in [session] (`$3`), in the project's folder, running

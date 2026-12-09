@@ -265,7 +265,14 @@ class AgentListViewModel @Inject constructor(
                             } catch (_: Exception) {
                                 continue
                             }
-                            if (event.optString("t") != "agents") continue
+                            when (event.optString("t")) {
+                                // Tags and names, from attache-cli's cards and
+                                // the tag list (XueshiQiao/Attache#51).
+                                "cards" -> { tmux.noteCards(AttacheCli.parseCards(event)); continue }
+                                "tags" -> { tmux.noteTagList(event.optJSONArray("tags")?.toString() ?: ""); continue }
+                                "agents" -> {}
+                                else -> continue
+                            }
                             val found = AttacheCli.agentsEvent(event)
                             agents.value = found
                             AgentDirectory.put(hostId, found)

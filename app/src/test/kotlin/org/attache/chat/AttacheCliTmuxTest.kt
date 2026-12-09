@@ -128,7 +128,12 @@ class AttacheCliTmuxTest {
         val endedMs = (System.currentTimeMillis() / 1000 - 60) * 1000
         File(home, ".claude/sessions/$pid.json").writeText("""{"sessionId":"s1","cwd":"/w","status":"idle","statusUpdatedAt":$endedMs}""")
         File(home, ".claude/projects/-w").mkdirs()
-        File(home, ".claude/projects/-w/s1.jsonl").writeText("{}\n")
+        // A turn is Done only once Claude replied in it (attache-cli 0.3.34):
+        // the reply's time is when the turn ended.
+        val at = java.time.Instant.ofEpochMilli(endedMs).toString()
+        File(home, ".claude/projects/-w/s1.jsonl").writeText(
+            """{"type":"assistant","timestamp":"$at","message":{"model":"claude-opus"}}""" + "\n",
+        )
         val agents = AttacheCli.parseAgents(AttacheCli.linesVia(q, cli.path, "agents")!!)
         assertEquals(1, agents.size)
         assertEquals("claude", agents[0].kind)

@@ -338,22 +338,41 @@ class TmuxControl(
 
     private val _tagRevisions = MutableStateFlow(TagRevisions())
 
-    /** Every pane a person renamed, and its title; read with the windows. */
+    /** Every pane a person renamed, and its name, from attache-cli's cards. */
     @Volatile private var renamedTitles: Map<String, String> = emptyMap()
 
     /** The host's agents, from the `agents --watch` the notifications keep. */
     @Volatile private var agents: List<org.attache.chat.AgentPane> = emptyList()
 
     /**
-     * The two global options that say window tags changed: the host's tag
-     * list (`@attache_tags_rev`, set by attache-cli on every save and
-     * remove) and some window's tags (`@attache_window_tags_rev`, set by a
-     * client after `set-option @attache_tags`). Subscribed to rather than
-     * asked for: this one control client sits in one session, and a `@*`
-     * subscription would cover only that session's windows, while a global
-     * option's subscription fires from any session.
+     * Moves whenever the host's tag list or some window's tags changed, as
+     * the host's `agents --watch` says in its `tags` and `cards` lines
+     * (attache-cli 0.3.36, XueshiQiao/Attache#51) — told, never asked on a
+     * timer, and nothing of it is in tmux.
      */
     val tagRevisions: StateFlow<TagRevisions> = _tagRevisions.asStateFlow()
+
+    /** The `cards` line of a watch on this host: names the windows again by
+     * the names people gave their panes, and says the window tags moved. */
+    fun noteCards(cards: org.attache.chat.Cards) {
+        val names = cards.names
+        val tags = cards.tags.toString()
+        if (names == renamedTitles && tags == _tagRevisions.value.windows) return
+        renamedTitles = names
+        _tagRevisions.update { it.copy(windows = tags, heard = it.heard + 1) }
+        _state.update { s ->
+            s.copy(
+                sessions = s.sessions.map { session -> session.copy(windows = session.windows.map(::named)) },
+                windows = s.windows.map(::named),
+            )
+        }
+    }
+
+    /** The `tags` line: the host's tag list changed. */
+    fun noteTagList(list: String) {
+        if (list == _tagRevisions.value.list) return
+        _tagRevisions.update { it.copy(list = list, heard = it.heard + 1) }
+    }
 
     private val _pushOffers = MutableStateFlow<List<PushOffer>>(emptyList())
 
@@ -439,19 +458,6 @@ class TmuxControl(
                     throw e
                 } catch (e: Exception) {
                     Timber.w("no-output failed: %s", e.message)
-                }
-                // `refresh-client -B` is tmux 3.2; on an older server the
-                // tags show as they were when the list was last read.
-                try {
-                    send("refresh-client -B '$SUB_TAG_LIST::#{@attache_tags_rev}'")
-                    send("refresh-client -B '$SUB_WINDOW_TAGS::#{@attache_window_tags_rev}'")
-                    // attache-cli sets this on every rename and reset: tmux
-                    // tells no client that a pane's title changed.
-                    send("refresh-client -B '$SUB_NAMES::#{@attache_names_rev}'")
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    Timber.w("tag subscriptions failed: %s", e.message)
                 }
                 for (request in refreshRequests) {
                     while (true) {
@@ -1353,11 +1359,6 @@ class TmuxControl(
                 "list-windows -a -F '#{session_id}$SEP#{window_id}$SEP#{window_index}$SEP#{window_active}$SEP" +
                     "#{window_zoomed_flag}$SEP#{pane_id}$SEP#{pane_current_command}$SEP#{window_name}'",
             )
-            renamedTitles = send("list-panes -a -F '#{pane_id}$SEP#{@attache_renamed}$SEP#{pane_title}'")
-                .mapNotNull { line ->
-                    val f = line.split(SEP, limit = 3)
-                    if (f.size != 3 || !PANE_ID.matches(f[0]) || f[1] != "1") null else f[0] to f[2]
-                }.toMap()
             var zoomed = false
             val windowsBySession = windowLines.mapNotNull { line ->
                 val f = line.split(SEP, limit = 8)
@@ -1685,7 +1686,6 @@ class TmuxControl(
                         blockIsOurs = blockGuard.split(' ').getOrNull(2) == "1"
                     }
 
-                    text.startsWith("%subscription-changed ") -> heardSubscription(text)
 
                     REFRESH_ON.any { text.startsWith(it) } -> refreshRequests.trySend(Unit)
 
@@ -1695,24 +1695,6 @@ class TmuxControl(
         }
     }
 
-    /** `%subscription-changed <name> $S - - - : <value>` for the two
-     * session-scope tag subscriptions; every other subscription is ignored. */
-    private fun heardSubscription(text: String) {
-        val rest = text.removePrefix("%subscription-changed ")
-        val name = rest.substringBefore(' ')
-        val value = rest.substringAfter(" : ", "")
-        if (name == SUB_NAMES) {
-            refreshRequests.trySend(Unit)
-            return
-        }
-        _tagRevisions.update {
-            when (name) {
-                SUB_TAG_LIST -> it.copy(list = value, heard = it.heard + 1)
-                SUB_WINDOW_TAGS -> it.copy(windows = value, heard = it.heard + 1)
-                else -> it
-            }
-        }
-    }
 
     private suspend fun drainStderr() {
         val text = ByteArrayOutputStream()
@@ -1734,9 +1716,6 @@ class TmuxControl(
         const val EXTRA_SHARE_WINDOW_ID = "attache_share_window_id"
         const val EXTRA_SHARE_SESSION_NAME = "attache_share_session_name"
         private const val SEP = "\u0001"
-        private const val SUB_TAG_LIST = "attache-tags-rev"
-        private const val SUB_WINDOW_TAGS = "attache-window-tags-rev"
-        private const val SUB_NAMES = "attache-names-rev"
         private const val MIN_SCROLL_INTERVAL_MS = 8L
 
         /** An upload of a 0.6 MB binary over a relayed 5G link, with room. */
