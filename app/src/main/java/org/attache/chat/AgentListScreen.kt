@@ -17,8 +17,6 @@
 
 package org.attache.chat
 
-import androidx.compose.runtime.rememberCoroutineScope
-import kotlinx.coroutines.launch
 import android.Manifest
 import android.content.pm.PackageManager
 import android.os.Build
@@ -47,8 +45,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Terminal
-import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -68,11 +66,12 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -84,6 +83,7 @@ import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import org.connectbot.ui.LocalTerminalManager
 
 /** Shown when a tmux host is tapped: the terminal as before, or the chat
@@ -176,14 +176,21 @@ fun AgentListScreen(
     val tmux by viewModel.tmuxControl.collectAsStateWithLifecycle()
     org.attache.tmux.PushOfferDialog(tmux)
 
-    var showProjects by remember { mutableStateOf(false) }
-    tmux?.takeIf { showProjects }?.let { control ->
-        org.attache.tmux.ProjectsDialog(
-            control,
-            onDismiss = { showProjects = false },
-            // On to the new window's chat page at once, which waits there
-            // for the agent; a plain shell is one tap away in the terminal.
-            onOpened = { made -> made.pane?.let { onOpenAgent(newWindowPane(it, made.window)) } },
+    // The "+" in the bar: an empty window or a saved project, the same
+    // sheet as the drawer's "+".
+    var newWindowSheet by remember { mutableStateOf(false) }
+    tmux?.takeIf { newWindowSheet }?.let { control ->
+        org.attache.tmux.NewWindowSheet(
+            control = control,
+            onDismiss = { newWindowSheet = false },
+            // On to the new window at once: its chat page when it runs a
+            // command, which waits there for the agent; the terminal when it
+            // is an empty one.
+            onMade = { made ->
+                newWindowSheet = false
+                val pane = made.pane
+                if (pane != null) onOpenAgent(newWindowPane(pane, made.window)) else onOpenTerminal()
+            },
         )
     }
 
@@ -200,66 +207,17 @@ fun AgentListScreen(
             onDismiss = { renaming = null },
         )
     }
-    // Tags: the dialog for one window, the form for making or editing a tag,
-    // and the confirmation before deleting one.
+    val tagState by viewModel.tags.state.collectAsStateWithLifecycle()
     var tagging by remember { mutableStateOf<AgentPane?>(null) }
-    var editingTag by remember { mutableStateOf<WindowTag?>(null) }
-    var creatingTag by remember { mutableStateOf(false) }
-    var deletingTag by remember { mutableStateOf<WindowTag?>(null) }
-    val tagFailed: (String, String?) -> Unit = { what, why ->
-        if (why != null) Toast.makeText(context, "$what: $why", Toast.LENGTH_SHORT).show()
-    }
-    tagging?.takeIf { !creatingTag && editingTag == null && deletingTag == null }?.let { agent ->
-        AgentTagsDialog(
-            agent = agent,
-            tags = state.tags,
-            carried = state.windowTags[agent.windowId].orEmpty().toSet(),
-            onToggle = { tag ->
-                viewModel.toggleTag(agent, tag) { ok ->
-                    if (!ok) tagFailed("Could not change the tags", "tmux did not answer")
-                }
-            },
-            onNew = { creatingTag = true },
-            onEdit = { editingTag = it },
-            onDismiss = { tagging = null },
-        )
-    }
-    if (creatingTag) {
-        TagEditDialog(
-            tag = null,
-            onSave = { name, color ->
-                creatingTag = false
-                viewModel.createTag(name, color, applyTo = tagging) { tagFailed("Tag not created", it) }
-            },
-            onDelete = null,
-            onDismiss = { creatingTag = false },
-        )
-    }
-    editingTag?.takeIf { deletingTag == null }?.let { tag ->
-        TagEditDialog(
-            tag = tag,
-            onSave = { name, color ->
-                editingTag = null
-                if (name != tag.name || color != tag.color) {
-                    viewModel.updateTag(tag, name, color) { tagFailed("Tag not changed", it) }
-                }
-            },
-            onDelete = { deletingTag = tag },
-            onDismiss = { editingTag = null },
-        )
-    }
-    deletingTag?.let { tag ->
-        DeleteTagDialog(
-            tag = tag,
-            windows = state.windowTags.values.count { tag.id in it },
-            onConfirm = {
-                deletingTag = null
-                editingTag = null
-                viewModel.deleteTag(tag) { tagFailed("Tag not deleted", it) }
-            },
-            onDismiss = { deletingTag = null },
-        )
-    }
+    AgentTagDialogs(
+        agent = tagging,
+        state = tagState,
+        tags = viewModel.tags,
+        onFailed = { Toast.makeText(context, it, Toast.LENGTH_SHORT).show() },
+        onDismiss = { tagging = null },
+    )
+    val usage by viewModel.usage.usage.collectAsStateWithLifecycle()
+    val usageDesktop by viewModel.usage.desktop.collectAsStateWithLifecycle()
 
     var closing by remember { mutableStateOf<AgentPane?>(null) }
     closing?.let { agent ->
@@ -299,8 +257,8 @@ fun AgentListScreen(
                 actions = {
                     // Saved projects: a tap makes the window again, and the
                     // agent it starts joins this list.
-                    IconButton(onClick = { showProjects = true }, enabled = tmux != null) {
-                        Icon(Icons.Outlined.FolderOpen, contentDescription = "Projects")
+                    IconButton(onClick = { newWindowSheet = true }, enabled = tmux != null) {
+                        Icon(Icons.Filled.Add, contentDescription = "New window", tint = MaterialTheme.colorScheme.primary)
                     }
                     IconButton(onClick = { showAppearance = true }) {
                         Icon(Icons.Outlined.Palette, contentDescription = "Appearance")
@@ -330,18 +288,18 @@ fun AgentListScreen(
                     action = "Reconnect" to viewModel::reconnect,
                 )
 
-                ChatConnection.READY -> if (state.agents.isEmpty()) {
-                    CenteredMessage("No agents are running in tmux.")
-                } else {
-                    AgentList(
-                        state.agents,
-                        tagsOf = state::tagsOf,
-                        onOpen = onOpenAgent,
-                        onRename = { renaming = it },
-                        onClose = { closing = it },
-                        onTags = { tagging = it },
-                    )
-                }
+                ChatConnection.READY -> AgentPanel(
+                    agents = state.agents,
+                    tags = tagState,
+                    usage = usage,
+                    usageDesktop = usageDesktop,
+                    onOpen = onOpenAgent,
+                    onRename = { renaming = it },
+                    onClose = { closing = it },
+                    onTags = { tagging = it },
+                    emptyText = "No agents are running in tmux.",
+                    modifier = Modifier.fillMaxSize(),
+                )
             }
         }
     }
@@ -355,123 +313,6 @@ private fun subtitle(state: AgentListUiState): String = when (state.connection) 
     }
 
     else -> "Chat · experimental"
-}
-
-@Composable
-private fun AgentList(
-    agents: List<AgentPane>,
-    tagsOf: (AgentPane) -> List<WindowTag>,
-    onOpen: (AgentPane) -> Unit,
-    onRename: (AgentPane) -> Unit,
-    onClose: (AgentPane) -> Unit,
-    onTags: (AgentPane) -> Unit,
-) {
-    // One clock for every row, ticking once a minute: the ages are whole
-    // minutes, so a faster tick would redraw the list to change nothing.
-    val nowSec by produceState(System.currentTimeMillis() / 1000) {
-        while (true) {
-            delay(60_000)
-            value = System.currentTimeMillis() / 1000
-        }
-    }
-    val groups = agents.groupBy { it.phase }
-    LazyColumn(
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 24.dp + bottomSafeInset()),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        for (phase in AgentPhase.entries) {
-            val inPhase = groups[phase].orEmpty()
-            if (inPhase.isEmpty()) continue
-            item(key = "header-$phase") {
-                Text(
-                    "${phaseLabel(phase)}  ${inPhase.size}",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(top = 12.dp, bottom = 4.dp),
-                )
-            }
-            items(inPhase, key = { it.paneId }) { agent ->
-                var menu by remember { mutableStateOf(false) }
-                Box {
-                    AgentRow(agent, tagsOf(agent), nowSec, onClick = { onOpen(agent) }, onLongClick = { menu = true })
-                    AgentRowMenu(
-                        expanded = menu,
-                        onDismiss = { menu = false },
-                        onRename = { onRename(agent) },
-                        onClose = { onClose(agent) },
-                        onTags = { onTags(agent) },
-                        carried = tagsOf(agent),
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun AgentRow(agent: AgentPane, tags: List<WindowTag>, nowSec: Long, onClick: () -> Unit, onLongClick: () -> Unit) {
-    val emphasised = agent.phase == AgentPhase.NEEDS_YOU
-    val haptics = LocalHapticFeedback.current
-    val shape = RoundedCornerShape(14.dp)
-    Surface(
-        shape = shape,
-        color = if (emphasised) MaterialTheme.colorScheme.errorContainer else MaterialTheme.colorScheme.surfaceContainer,
-        modifier = Modifier
-            .fillMaxWidth()
-            // Surface clips only what it draws itself; the press ripple of a
-            // click handler outside it is drawn square, its corners showing
-            // past the row's rounded ones. Clipped first, it stays inside.
-            .clip(shape)
-            // A long press opens Tags, Rename and Close.
-            .combinedClickable(
-                onClick = onClick,
-                onLongClick = {
-                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                    onLongClick()
-                },
-            ),
-    ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-        ) {
-            Box(
-                Modifier
-                    .size(10.dp)
-                    .background(phaseColor(agent.phase), CircleShape),
-            )
-            Spacer(Modifier.width(12.dp))
-            Column(Modifier.weight(1f)) {
-                Text(
-                    agent.title,
-                    style = MaterialTheme.typography.bodyLarge,
-                    fontWeight = if (emphasised) FontWeight.SemiBold else FontWeight.Normal,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Spacer(Modifier.height(2.dp))
-                Text(
-                    listOf(agent.kind.ifEmpty { "agent" }, agent.sessionName, agent.windowName).joinToString(" · "),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                if (tags.isNotEmpty()) {
-                    Spacer(Modifier.height(6.dp))
-                    TagChips(tags)
-                }
-            }
-            agent.sinceEpochSec?.let { since ->
-                Spacer(Modifier.width(8.dp))
-                Text(
-                    age(nowSec - since),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-        }
-    }
 }
 
 @Composable

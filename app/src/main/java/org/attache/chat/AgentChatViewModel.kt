@@ -193,23 +193,18 @@ class AgentChatViewModel @Inject constructor(
         if (value) control?.let { tmux -> viewModelScope.launch { markSeen(tmux) } }
     }
 
-    /** The subscriptions' usage, for the drawer's bottom section: what this
-     * host said last at once, then followed while the drawer is open. */
-    private val _usage = MutableStateFlow(UsageDirectory.get(hostId))
-    val usage: StateFlow<Map<String, ProviderUsage>> = _usage.asStateFlow()
+    /** The usage card and the window tags of the drawer's agent list,
+     * which is the host page's list (AgentPanel). */
+    val usage = HostUsage(hostId)
+    val tags = HostTags(hostId, viewModelScope, link.control)
+    private val drawerOpen = MutableStateFlow(false)
 
-    /** What attache-cli last heard from the Mac desktop app, which does the
-     * asking: `ok`, `not_running`, `failed`, `unsupported`, or null before
-     * the first answer (or from an attache-cli older than 0.3.3). */
-    private val _usageDesktop = MutableStateFlow<String?>(null)
-    val usageDesktop: StateFlow<String?> = _usageDesktop.asStateFlow()
-    private val usageShown = MutableStateFlow(false)
-
-    /** Whether the drawer is open. Usage is followed only then: each opening
-     * also has the host run `aiusage`, so the numbers are minutes old at most
-     * when looked at, and nothing runs for a drawer nobody opens. */
-    fun setUsageShown(value: Boolean) {
-        usageShown.value = value
+    /** Whether the drawer is open. Usage and tags are followed only then:
+     * each opening also has the desktop refresh the usage, so the numbers
+     * are minutes old at most when looked at, and nothing runs for a drawer
+     * nobody opens. The tags last read show until the new read lands. */
+    fun setDrawerOpen(value: Boolean) {
+        drawerOpen.value = value
     }
 
     // The conversation shown, kept by [Conversations] beyond this page.
@@ -238,19 +233,12 @@ class AgentChatViewModel @Inject constructor(
             link.lost.collect { lost -> _uiState.update { it.copy(linkLost = lost) } }
         }
         viewModelScope.launch {
-            link.control.combine(usageShown) { tmux, shown -> tmux.takeIf { shown } }
-                .collectLatest { tmux ->
-                    if (tmux != null) {
-                        followUsage(
-                            tmux,
-                            onUsage = { p ->
-                                _usage.update { it + (p.provider to p) }
-                                UsageDirectory.put(hostId, _usage.value)
-                            },
-                            onDesktop = { _usageDesktop.value = it },
-                        )
-                    }
-                }
+            link.control.combine(drawerOpen) { tmux, open -> tmux.takeIf { open } }
+                .collectLatest { tmux -> if (tmux != null) usage.follow(tmux) }
+        }
+        viewModelScope.launch {
+            link.control.combine(drawerOpen) { tmux, open -> tmux.takeIf { open } }
+                .collectLatest { tmux -> if (tmux != null) tags.follow(tmux) }
         }
         viewModelScope.launch {
             link.control.collectLatest { tmux ->

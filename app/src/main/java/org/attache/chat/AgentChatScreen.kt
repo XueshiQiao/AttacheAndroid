@@ -94,12 +94,12 @@ import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.FloatingActionButtonDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.ModalDrawerSheet
 import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.OutlinedTextField
@@ -166,8 +166,6 @@ import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import kotlin.math.abs
-import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.attache.tmux.AGENT_SLASH_COMMANDS
@@ -177,6 +175,8 @@ import org.attache.tmux.FileDownloadProgress
 import org.attache.tmux.MAX_ATTACHED_IMAGES
 import org.attache.tmux.PendingImageAttachment
 import org.connectbot.ui.LocalTerminalManager
+import kotlin.math.abs
+import kotlin.math.roundToInt
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -278,11 +278,19 @@ fun AgentChatScreen(
     val drawerScope = rememberCoroutineScope()
     LaunchedEffect(drawer.targetValue) {
         if (drawer.targetValue == DrawerValue.Open) viewModel.refreshAllAgents()
-        viewModel.setUsageShown(drawer.targetValue == DrawerValue.Open)
+        viewModel.setDrawerOpen(drawer.targetValue == DrawerValue.Open)
     }
-    val usage by viewModel.usage.collectAsStateWithLifecycle()
-    val usageDesktop by viewModel.usageDesktop.collectAsStateWithLifecycle()
-    var usageExpanded by rememberSaveable { mutableStateOf(false) }
+    val usage by viewModel.usage.usage.collectAsStateWithLifecycle()
+    val usageDesktop by viewModel.usage.desktop.collectAsStateWithLifecycle()
+    val tagState by viewModel.tags.state.collectAsStateWithLifecycle()
+    var tagging by remember { mutableStateOf<AgentPane?>(null) }
+    AgentTagDialogs(
+        agent = tagging,
+        state = tagState,
+        tags = viewModel.tags,
+        onFailed = { drawerScope.launch { snackbar.showSnackbar(it) } },
+        onDismiss = { tagging = null },
+    )
     val visits by RecentAgents.visits.collectAsStateWithLifecycle()
     val recents = remember(visits, state.allAgents) {
         RecentAgents.offer(visits[viewModel.hostId].orEmpty(), state.allAgents, current = viewModel.paneId)
@@ -316,6 +324,7 @@ fun AgentChatScreen(
                 viewModel.close(target) { ok ->
                     when {
                         !ok -> drawerScope.launch { snackbar.showSnackbar("Could not close: the host did not answer") }
+
                         // This page's own agent is gone: nothing is left here to read.
                         target.paneId == viewModel.paneId -> onNavigateBack()
                     }
@@ -344,27 +353,44 @@ fun AgentChatScreen(
         drawerState = drawer,
         drawerContent = {
             ModalDrawerSheet(modifier = Modifier.widthIn(max = 320.dp)) {
-                // The usage section sits under the list, as the desktop's
-                // sits under its rail, and keeps the bottom inset itself.
-                val withUsage = shownProviders(usage).isNotEmpty() || usageDesktop == "not_running"
-                AgentDrawer(
+                // The host page's list, with the agent on screen marked; the
+                // usage card sits under it, as the desktop's sits under its
+                // rail, and keeps the bottom inset itself.
+                AgentPanel(
                     agents = state.allAgents,
+                    tags = tagState,
+                    usage = usage,
+                    usageDesktop = usageDesktop,
                     current = viewModel.paneId,
-                    onPick = switchTo,
-                    keepBottomInset = false,
-                    onNewWindow = tmux?.let { { drawerScope.launch { drawer.close() }; newWindowSheet = true } },
+                    onOpen = switchTo,
                     onRename = { renaming = it },
                     onClose = { closing = it },
-                    // A drag on the list, in any direction, means the person
-                    // is after the list: the card gives its room back. A drag
-                    // on the card itself scrolls the card and folds nothing.
-                    modifier = Modifier
-                        .weight(1f)
-                        .onAnyDrag { usageExpanded = false },
+                    onTags = { tagging = it },
+                    header = {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                "Agents",
+                                style = MaterialTheme.typography.titleMedium,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .padding(start = 8.dp, top = 8.dp, bottom = 8.dp),
+                            )
+                            // A new window: empty, or one of the saved projects.
+                            tmux?.let {
+                                IconButton(
+                                    onClick = {
+                                        drawerScope.launch { drawer.close() }
+                                        newWindowSheet = true
+                                    },
+                                    modifier = Modifier.testTag("agentDrawerNewWindow"),
+                                ) {
+                                    Icon(Icons.Filled.Add, contentDescription = "New window", tint = MaterialTheme.colorScheme.primary)
+                                }
+                            }
+                        }
+                    },
+                    modifier = Modifier.fillMaxSize(),
                 )
-                if (withUsage) {
-                    UsageSection(usage, usageDesktop, expanded = usageExpanded, onExpandedChange = { usageExpanded = it })
-                }
             }
         },
     ) {
@@ -782,12 +808,18 @@ class FollowState {
 
 private fun rowKey(row: Any): String = when (row) {
     is ChatItem -> row.key
+
     is PendingMessage -> "pending-${row.id}"
+
     is ToolGroup -> row.key
+
     // The line's own key: the same item before and after a run hangs on it.
     is MarkedText -> row.text.key
+
     is LooseRun -> row.key
+
     is TurnFooter -> row.key
+
     else -> "earlier"
 }
 
@@ -848,6 +880,7 @@ private object EarlierMarker
  * beneath the line, and the line stays where it was tapped, so a second tap
  * shuts it again (`holdInPlace`).
  */
+
 /** The connection is down or coming up, said in one line with a way to
  * push it. The wheel and "…ing" only while an attempt is really in flight:
  * a connection nothing was bringing back used to say "Connecting…" too. */
@@ -987,7 +1020,7 @@ private fun LooseRunRow(row: LooseRun, hold: RowHold) {
 
 private fun runBadge(steps: Int, thoughts: Int, failed: Int, live: Boolean, onTap: () -> Unit, tag: String = ""): MdBadge {
     val count = if (steps > 0) "$steps" else "$thoughts"
-    val label = count + if (failed > 0) " · ${failed}✗" else ""
+    val label = count + if (failed > 0) " · $failed✗" else ""
     // As tall as a line of the text and a good deal wider than its digits:
     // the owner found the first one too small to hit.
     return MdBadge(widthEm = 0.6f * label.length + 2.4f + if (live) 1f else 0f, heightEm = 1.55f) {
@@ -1012,7 +1045,7 @@ private fun runBadge(steps: Int, thoughts: Int, failed: Int, live: Boolean, onTa
                         if (failed > 0) {
                             append(" · ")
                             withStyle(SpanStyle(color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.SemiBold)) {
-                                append("${failed}✗")
+                                append("$failed✗")
                             }
                         }
                     },
@@ -2063,141 +2096,6 @@ private const val DIFF_PREVIEW = 12
 private const val OUTPUT_PREVIEW = 4
 private const val COMMAND_PREVIEW = 30
 private const val THINKING_PREVIEW = 4
-
-/**
- * Calls [onDrag] once for each gesture whose finger travels past the touch
- * slop, in any direction. It watches on the Initial pass and consumes
- * nothing, so the list still scrolls and the drawer still closes under the
- * same drag; a tap never reaches the slop and calls nothing.
- */
-private fun Modifier.onAnyDrag(onDrag: () -> Unit): Modifier = pointerInput(Unit) {
-    awaitEachGesture {
-        val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-        while (true) {
-            val change = awaitPointerEvent(PointerEventPass.Initial).changes.firstOrNull { it.id == down.id } ?: break
-            if (!change.pressed) break
-            if ((change.position - down.position).getDistance() > viewConfiguration.touchSlop) {
-                onDrag()
-                break
-            }
-        }
-    }
-}
-
-/** Every agent, by what it needs, with the one on screen marked. */
-@Composable
-internal fun AgentDrawer(
-    agents: List<AgentPane>,
-    current: String,
-    onPick: (AgentPane) -> Unit,
-    keepBottomInset: Boolean = true,
-    modifier: Modifier = Modifier,
-    onNewWindow: (() -> Unit)? = null,
-    onRename: ((AgentPane) -> Unit)? = null,
-    onClose: ((AgentPane) -> Unit)? = null,
-) {
-    val nowSec = System.currentTimeMillis() / 1000
-    val groups = agents.groupBy { it.phase }
-    val haptics = LocalHapticFeedback.current
-    // The row whose long-press menu is open, by pane id.
-    var menuFor by remember { mutableStateOf<String?>(null) }
-    LazyColumn(
-        modifier = modifier,
-        contentPadding = PaddingValues(top = 12.dp, bottom = 12.dp + if (keepBottomInset) bottomSafeInset() else 0.dp),
-    ) {
-        item {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.padding(start = 20.dp, end = 8.dp),
-            ) {
-                Text(
-                    "Agents",
-                    style = MaterialTheme.typography.titleMedium,
-                    modifier = Modifier.weight(1f).padding(vertical = 8.dp),
-                )
-                // A new window: empty, or one of the saved projects.
-                if (onNewWindow != null) {
-                    IconButton(onClick = onNewWindow, modifier = Modifier.testTag("agentDrawerNewWindow")) {
-                        Icon(Icons.Filled.Add, contentDescription = "New window", tint = MaterialTheme.colorScheme.primary)
-                    }
-                }
-            }
-        }
-        for (phase in AgentPhase.entries) {
-            val inPhase = groups[phase].orEmpty()
-            if (inPhase.isEmpty()) continue
-            item(key = "h-$phase") {
-                Text(
-                    "${phaseLabel(phase)}  ${inPhase.size}",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(start = 20.dp, top = 12.dp, bottom = 4.dp),
-                )
-            }
-            items(inPhase, key = { it.paneId }) { agent ->
-                // NavigationDrawerItem's look, drawn here because it takes no
-                // long press: that opens Rename and Close for this row.
-                val selected = agent.paneId == current
-                Box(Modifier.padding(horizontal = 12.dp)) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(56.dp)
-                            .clip(CircleShape)
-                            .background(if (selected) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent)
-                            .combinedClickable(
-                                onClick = { onPick(agent) },
-                                onLongClick = if (onRename != null || onClose != null) {
-                                    {
-                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                        menuFor = agent.paneId
-                                    }
-                                } else {
-                                    null
-                                },
-                            )
-                            .padding(start = 16.dp, end = 24.dp)
-                            .testTag("agentDrawerRow-${agent.paneId}"),
-                    ) {
-                        Box(
-                            Modifier
-                                .size(8.dp)
-                                .background(phaseColor(agent.phase), CircleShape),
-                        )
-                        Spacer(Modifier.width(12.dp))
-                        Column(Modifier.weight(1f)) {
-                            Text(
-                                agent.title,
-                                style = MaterialTheme.typography.labelLarge,
-                                color = if (selected) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Text(
-                                listOf(agent.sessionName, agent.windowName).joinToString(" · "),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                        agent.sinceEpochSec?.let { since ->
-                            Spacer(Modifier.width(12.dp))
-                            Text(age(nowSec - since), style = MaterialTheme.typography.labelSmall)
-                        }
-                    }
-                    AgentRowMenu(
-                        expanded = menuFor == agent.paneId,
-                        onDismiss = { menuFor = null },
-                        onRename = { onRename?.invoke(agent) },
-                        onClose = { onClose?.invoke(agent) },
-                    )
-                }
-            }
-        }
-    }
-}
 
 /**
  * The agent's own status line in a row: model, effort, how full the context
