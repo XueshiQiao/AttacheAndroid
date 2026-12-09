@@ -58,7 +58,7 @@ Do not overwrite unrelated local changes. Keep edits scoped to the requested beh
    - When measuring APK sizes, delete the old APK first: debug packaging edits the previous file in place and the space freed by removed entries stays in it, so an incremental build reads tens of MB too large.
 
 6. **Every APK carries the embedded Tailscale (`libattache_tsnet.so`)**:
-   - It is built from `tsnet-bridge/` by `scripts/build-tsnet.sh` and never committed (the owner's global gitignore ignores `*.so`). The Gradle task `buildTsnet`, which `preBuild` depends on, runs the script when the library is missing or older than its sources and fails the build when it cannot — it needs Go and the NDK. Do not remove that dependency or build around it.
+   - It is built from `tsnet-bridge/` by `scripts/build-tsnet.sh` and never committed (the owner's global gitignore ignores `*.so`). The Gradle task `buildTsnet`, which `preBuild` depends on, runs the script on every build — never judged up to date, the owner's rule (2026-12-10); with Go's build cache it takes 0.5–1.7 s — and fails the build when it cannot: it needs Go and the NDK. Do not remove that dependency or build around it.
    - Why: b138 (2026-12-09) was assembled in a fresh git worktree, which had no copy of the library, and packaging took jniLibs as it was. The APK installed fine and the app could reach no Tailscale address; the network card said "this device's architecture has no libattache_tsnet.so". Before sending any APK, `unzip -l <apk> | grep libattache_tsnet` must list it.
 
 ## No WebView, anywhere, for anything

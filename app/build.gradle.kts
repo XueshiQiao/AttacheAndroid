@@ -108,22 +108,17 @@ val prepareOssMoshArtifacts = tasks.register<PrepareOssMoshArtifacts>("prepareOs
 // without it, and the app could reach no Tailscale address ("this device's
 // architecture has no libattache_tsnet.so"). CI ran the script and `test -s`
 // before packaging; this does the same on every build, so any checkout makes
-// a whole APK or none. Up to date (no rebuild) while the sources are unchanged.
+// a whole APK or none.
+// It runs every time, never judged up to date: the owner's rule (2026-12-10),
+// since with Go's build cache it takes 0.5-1.7 s (measured), and a build that
+// decides whether to build is one more thing that can be wrong.
 val tsnetLibrary = layout.projectDirectory.file("src/main/jniLibs/arm64-v8a/libattache_tsnet.so")
 val buildTsnet = tasks.register<Exec>("buildTsnet") {
-    description = "Builds libattache_tsnet.so from tsnet-bridge/ when it is missing or older than its sources."
+    description = "Builds libattache_tsnet.so from tsnet-bridge/, on every build."
     workingDir = rootProject.projectDir
     commandLine("bash", "scripts/build-tsnet.sh")
-    // go.sum is left out: the script's `go mod tidy` may rewrite it, and that
-    // must not make the next build run the script again.
-    inputs.files(
-        rootProject.fileTree("tsnet-bridge") {
-            include("**/*.go", "go.mod")
-            exclude("**/*_test.go")
-        },
-        rootProject.file("scripts/build-tsnet.sh"),
-    ).withPathSensitivity(org.gradle.api.tasks.PathSensitivity.RELATIVE)
     outputs.file(tsnetLibrary)
+    outputs.upToDateWhen { false }
     // A plain File, so the configuration cache holds no script reference.
     val library = tsnetLibrary.asFile
     doLast {
