@@ -83,6 +83,7 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.outlined.Palette
+import androidx.compose.material.icons.outlined.VerticalSplit
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -464,6 +465,25 @@ fun AgentChatScreen(
                         IconButton(onClick = { showAppearance = true }) {
                             Icon(Icons.Outlined.Palette, contentDescription = "Appearance")
                         }
+                        state.agent?.takeIf { it.kind.isNotEmpty() }?.let { agent ->
+                            SplitButton(
+                                agentLabel = WindowName.label(agent.kind),
+                                onSplit = { down, shell ->
+                                    viewModel.split(down, shell) { made ->
+                                        val pane = made.pane
+                                        when {
+                                            made.why != null -> viewModel.reportNotice("Could not split: ${made.why}")
+                                            // The new agent's page, which waits there
+                                            // for it to start, as after a new window.
+                                            !shell && pane != null -> onOpenAgent(newWindowPane(pane, made.window))
+                                            // A shell has no page: the terminal, on the
+                                            // pane tmux just made active.
+                                            else -> viewModel.openWindowInTerminal(selectAgentPane = false, onOpenTerminal)
+                                        }
+                                    }
+                                },
+                            )
+                        }
                         IconButton(onClick = openTerminal) {
                             Icon(Icons.Filled.Terminal, contentDescription = "Open terminal")
                         }
@@ -495,6 +515,17 @@ fun AgentChatScreen(
                         delay(CONNECTING_BANNER_DELAY_MS)
                         downShown = true
                     }
+                }
+                // A window split into panes with an agent in more than one:
+                // one page at a time on the phone (the owner, 2026-12-12),
+                // and this strip goes between them.
+                val agent = state.agent
+                val siblings = agent?.let { a ->
+                    state.allAgents.filter { it.windowId == a.windowId && a.windowId.isNotEmpty() }
+                        .sortedBy { it.paneId.removePrefix("%").toIntOrNull() ?: Int.MAX_VALUE }
+                }.orEmpty()
+                if (agent != null && siblings.size > 1) {
+                    PaneStrip(siblings, shown = agent.paneId, onOpen = onOpenAgent)
                 }
                 if (down && (state.linkLost || downShown)) {
                     LinkBanner(
@@ -1601,6 +1632,62 @@ private fun QuestionAnswerRow(option: QuestionPrompt.Option, checkbox: Boolean?,
                     )
                 }
             }
+        }
+    }
+}
+
+/** The split menu: the agent again beside or below, as a new conversation,
+ * or a shell (docs/split-panes.md in the desktop repository). */
+@Composable
+private fun SplitButton(agentLabel: String, onSplit: (down: Boolean, shell: Boolean) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    Box {
+        IconButton(onClick = { open = true }) {
+            Icon(Icons.Outlined.VerticalSplit, contentDescription = "Split")
+        }
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            listOf(
+                Triple("New $agentLabel beside", false, false),
+                Triple("New $agentLabel below", true, false),
+                Triple("Shell beside", false, true),
+                Triple("Shell below", true, true),
+            ).forEach { (label, down, shell) ->
+                DropdownMenuItem(
+                    text = { Text(label) },
+                    onClick = {
+                        open = false
+                        onSplit(down, shell)
+                    },
+                )
+            }
+        }
+    }
+}
+
+/** One chip per agent of the window, in tmux's pane order, the one on
+ * screen selected; a tap opens that agent's page. */
+@Composable
+private fun PaneStrip(agents: List<AgentPane>, shown: String, onOpen: (AgentPane) -> Unit) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState())
+            .padding(horizontal = 12.dp, vertical = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        agents.forEach { a ->
+            androidx.compose.material3.FilterChip(
+                selected = a.paneId == shown,
+                onClick = { if (a.paneId != shown) onOpen(a) },
+                label = { Text(a.title.ifEmpty { WindowName.label(a.kind) }, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 180.dp)) },
+                leadingIcon = {
+                    Box(
+                        Modifier
+                            .size(8.dp)
+                            .background(phaseColor(a.phase), CircleShape),
+                    )
+                },
+            )
         }
     }
 }

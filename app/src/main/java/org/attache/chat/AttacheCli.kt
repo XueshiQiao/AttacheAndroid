@@ -321,6 +321,27 @@ object AttacheCli {
         )
     }
 
+    /**
+     * A new pane beside [pane] (below with [down]), in its folder: the agent
+     * the pane runs, started the same way as a new conversation, or with
+     * [shell] the shell (attache-cli 0.3.52 `split`; the decisions are in the
+     * desktop repository's docs/split-panes.md). tmux makes the new pane its
+     * window's active one. [ProjectOpening.why] is null when it was made.
+     */
+    suspend fun split(tmux: TmuxControl, pane: String, down: Boolean, shell: Boolean): ProjectOpening {
+        if (!PANE.matches(pane)) return ProjectOpening("not a pane id", null, null)
+        val flags = (if (down) " --down" else "") + (if (shell) " --shell" else "")
+        // Quoted: this is a shell line, and `%3` is safe but kept like the others.
+        val out = lines(tmux, "split '$pane'$flags")
+        refusal(out, "split")?.let { return ProjectOpening(it, null, null) }
+        val o = answer(out, "split") ?: return ProjectOpening("attache-cli on the host is too old to split", null, null)
+        return ProjectOpening(
+            why = null,
+            window = o.optString("window").takeIf { WINDOW_ID.matches(it) },
+            pane = o.optString("pane").takeIf { PANE.matches(it) },
+        )
+    }
+
     /** What saving [window] (`@7`) would start from; null when the host could not say. */
     suspend fun draftProject(tmux: TmuxControl, window: String): ProjectDraft? {
         if (!WINDOW_ID.matches(window)) return null

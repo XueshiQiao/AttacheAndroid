@@ -266,12 +266,19 @@ class AgentChatViewModel @Inject constructor(
     /** Points this connection's terminal at the agent's window first, so the
      * terminal opens on it. Navigation happens whatever tmux says: the
      * terminal is the fallback and must always open. */
-    fun openInTerminal(then: () -> Unit) {
+    fun openInTerminal(then: () -> Unit) = openWindowInTerminal(selectAgentPane = true, then)
+
+    /** As [openInTerminal]; with [selectAgentPane] the agent's own pane is
+     * made the active one, so a window split into panes opens on it.
+     * Without, whichever pane tmux has active — the one a split just made. */
+    fun openWindowInTerminal(selectAgentPane: Boolean, then: () -> Unit) {
         val tmux = control
         val windowId = _uiState.value.agent?.windowId
+        val paneId = _uiState.value.agent?.paneId
         viewModelScope.launch {
             try {
                 if (tmux != null && windowId != null) tmux.switchTo(windowId)
+                if (tmux != null && paneId != null && selectAgentPane) tmux.selectPane(paneId)
             } catch (e: Exception) {
                 if (e is CancellationException) currentCoroutineContext().ensureActive()
                 Timber.w(e, "could not switch to %s", windowId)
@@ -488,6 +495,28 @@ class AgentChatViewModel @Inject constructor(
             }
             if (ok) refreshAllAgents()
             onDone(ok)
+        }
+    }
+
+    /**
+     * A new pane beside this agent's (below with [down]): the same agent as a
+     * new conversation, or with [shell] the shell (attache-cli `split`).
+     * [onDone] gets what was made, or why not.
+     */
+    fun split(down: Boolean, shell: Boolean, onDone: (ProjectOpening) -> Unit) {
+        val tmux = control
+        val pane = _uiState.value.agent?.paneId
+        if (tmux == null || pane == null) return onDone(ProjectOpening("not connected to the host", null, null))
+        viewModelScope.launch {
+            val made = try {
+                AttacheCli.split(tmux, pane, down, shell)
+            } catch (e: Exception) {
+                if (e is CancellationException) currentCoroutineContext().ensureActive()
+                Timber.w("split failed: %s", e.message)
+                ProjectOpening(e.message ?: "split failed", null, null)
+            }
+            if (made.why == null) refreshAllAgents()
+            onDone(made)
         }
     }
 

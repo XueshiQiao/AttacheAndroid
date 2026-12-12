@@ -1168,6 +1168,15 @@ class TmuxControl(
         }
     }
 
+    /** Makes [paneId] its window's active pane: the terminal then opens on
+     * that pane of a window split into several, not on whichever was last
+     * active. Kept zoomed when the window is (a plain select-pane unzooms;
+     * measured on tmux next-3.9). */
+    suspend fun selectPane(paneId: String) {
+        require(PANE_ID.matches(paneId)) { "not a pane id: $paneId" }
+        send("select-pane -Z -t $paneId")
+    }
+
     suspend fun selectPaneAt(column: Int, row: Int) {
         val pane = paneAt(column, row) ?: return
         if (!pane.active) send("select-pane -t ${pane.id}")

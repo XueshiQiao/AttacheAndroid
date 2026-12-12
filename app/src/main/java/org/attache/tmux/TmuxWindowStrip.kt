@@ -259,6 +259,25 @@ fun TmuxActionsButton(
     var showProjects by remember { mutableStateOf(false) }
     if (showProjects) ProjectsDialog(control, onDismiss = { showProjects = false })
 
+    // Closing a pane ends what runs in it, an agent mid-turn included, with
+    // no undo: it asks first, and Zoom is offered as the way to see one
+    // pane alone without ending the others.
+    var closingPane by remember { mutableStateOf<String?>(null) }
+    closingPane?.let { pane ->
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { closingPane = null },
+            title = { Text("Close this pane?") },
+            text = { Text("Whatever runs in the pane ends, including an AI agent mid-run. To see one pane alone, use Zoom pane.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    closingPane = null
+                    scope.tmuxAction("kill-pane") { control.killPane(pane) }
+                }) { Text("Close") }
+            },
+            dismissButton = { TextButton(onClick = { closingPane = null }) { Text("Cancel") } },
+        )
+    }
+
     fun run(name: String, action: suspend () -> Unit) {
         onDismiss()
         scope.tmuxAction(name, action)
@@ -288,9 +307,18 @@ fun TmuxActionsButton(
             if (state.panes.size > 1) {
                 DropdownMenuItem(text = { Text("Next pane") }, onClick = { run("select-pane") { control.nextPane() } })
                 DropdownMenuItem(
-                    text = { Text(if (state.zoomed) "Restore pane" else "Zoom pane") },
+                    text = { Text(if (state.zoomed) "Restore panes" else "Zoom pane") },
                     onClick = { run("resize-pane -Z") { control.toggleZoom() } },
                 )
+                state.activePane?.let { pane ->
+                    DropdownMenuItem(
+                        text = { Text("Close pane…") },
+                        onClick = {
+                            onDismiss()
+                            closingPane = pane.id
+                        },
+                    )
+                }
             }
             if (state.activePane?.inMode == true) {
                 DropdownMenuItem(text = { Text("Leave scroll mode") }, onClick = { run("cancel") { control.exitCopyMode() } })
