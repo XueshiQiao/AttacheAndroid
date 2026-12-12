@@ -1,0 +1,178 @@
+{
+  "formatVersion": "1.1",
+  "component": {
+    "group": "org.connectbot",
+    "module": "termlib",
+    "version": "0.3.14-attache.7",
+    "attributes": {
+      "org.gradle.status": "release"
+    }
+  },
+  "createdBy": {
+    "gradle": {
+      "version": "9.8.1"
+    }
+  },
+  "variants": [
+    {
+      "name": "releaseVariantReleaseApiPublication",
+      "attributes": {
+        "org.gradle.category": "library",
+        "org.gradle.dependency.bundling": "external",
+        "org.gradle.libraryelements": "aar",
+        "org.gradle.usage": "java-api"
+      },
+      "dependencies": [
+        {
+          "group": "org.jetbrains.kotlin",
+          "module": "kotlin-stdlib",
+          "version": {
+            "requires": "2.4.21"
+          }
+        }
+      ],
+      "files": [
+        {
+          "name": "termlib-0.3.14-attache.7.aar",
+          "url": "termlib-0.3.14-attache.7.aar",
+          "size": 4273106,
+          "sha512": "e3d83e3cd6854cf56997c590fb094079fa42da85446bcf306d90056bae31db85aea0f3964048040383080edbb704fc1c9085a7dd08e270ac855591d96c9e2f9a",
+          "sha256": "44a4dba107e42201dff41054c10d5e581afdea294463cf2bed5dc07ef69aa371",
+          "sha1": "c279bdcfbf454a91ce1208806a3106b44ad0097a",
+          "md5": "85d4c86a5936473708c74e9adf0a665f"
+        }
+      ]
+    },
+    {
+      "name": "releaseVariantReleaseRuntimePublication",
+      "attributes": {
+        "org.gradle.category": "library",
+        "org.gradle.dependency.bundling": "external",
+        "org.gradle.libraryelements": "aar",
+        "org.gradle.usage": "java-runtime"
+      },
+      "dependencies": [
+        {
+          "group": "org.jetbrains.kotlin",
+          "module": "kotlin-parcelize-runtime",
+          "version": {
+            "requires": "2.4.21"
+          }
+        },
+        {
+          "group": "org.slf4j",
+          "module": "slf4j-api",
+          "version": {
+            "requires": "2.0.20"
+          }
+        },
+        {
+          "group": "androidx.core",
+          "module": "core-ktx",
+          "version": {
+            "requires": "1.19.1"
+          }
+        },
+        {
+          "group": "androidx.appcompat",
+          "module": "appcompat",
+          "version": {
+            "requires": "1.8.0"
+          }
+        },
+        {
+          "group": "com.google.android.material",
+          "module": "material",
+          "version": {
+            "requires": "1.14.0"
+          }
+        },
+        {
+          "group": "androidx.compose.ui",
+          "module": "ui",
+          "version": {
+            "requires": "1.11.2"
+          }
+        },
+        {
+          "group": "androidx.compose",
+          "module": "compose-bom",
+          "version": {
+            "requires": "2026.09.00"
+          },
+          "attributes": {
+            "org.gradle.category": "platform"
+          }
+        },
+        {
+          "group": "androidx.compose.ui",
+          "module": "ui"
+        },
+        {
+          "group": "androidx.compose.ui",
+          "module": "ui-graphics"
+        },
+        {
+          "group": "androidx.compose.ui",
+          "module": "ui-tooling-preview"
+        },
+        {
+          "group": "androidx.compose.material3",
+          "module": "material3"
+        },
+        {
+          "group": "androidx.compose.runtime",
+          "module": "runtime",
+          "version": {
+            "requires": "1.11.4"
+          }
+        },
+        {
+          "group": "androidx.compose.foundation",
+          "module": "foundation",
+          "version": {
+            "requires": "1.11.2"
+          }
+        },
+        {
+          "group": "org.jetbrains.kotlin",
+          "module": "kotlin-stdlib",
+          "version": {
+            "requires": "2.4.21"
+          }
+        }
+      ],
+      "files": [
+        {
+          "name": "termlib-0.3.14-attache.7.aar",
+          "url": "termlib-0.3.14-attache.7.aar",
+          "size": 4273106,
+          "sha512": "e3d83e3cd6854cf56997c590fb094079fa42da85446bcf306d90056bae31db85aea0f3964048040383080edbb704fc1c9085a7dd08e270ac855591d96c9e2f9a",
+          "sha256": "44a4dba107e42201dff41054c10d5e581afdea294463cf2bed5dc07ef69aa371",
+          "sha1": "c279bdcfbf454a91ce1208806a3106b44ad0097a",
+          "md5": "85d4c86a5936473708c74e9adf0a665f"
+        }
+      ]
+    },
+    {
+      "name": "releaseVariantReleaseSourcePublication",
+      "attributes": {
+        "org.gradle.category": "documentation",
+        "org.gradle.dependency.bundling": "external",
+        "org.gradle.docstype": "sources",
+        "org.gradle.usage": "java-runtime"
+      },
+      "files": [
+        {
+          "name": "termlib-0.3.14-attache.7-sources.jar",
+          "url": "termlib-0.3.14-attache.7-sources.jar",
+          "size": 156833,
+          "sha512": "dc91900078599cb546adc1cffb70edc5bcd24d193c3423188a94e611f0a0ddd18b83088acc2a236e4fd1d3996dd469eddd86d5273afdf8a9192bcc206d2c60f8",
+          "sha256": "591dae790d4e67956c72c57770d270d069e17d7ca20658e6968992cec8d27fd3",
+          "sha1": "ac01f5efabb7b2a69e6a7ab52ddf2baee8347cc3",
+          "md5": "215ee18bfb271402b49e11f982dcdc18"
+        }
+      ]
+    }
+  ]
+}
