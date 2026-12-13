@@ -71,6 +71,27 @@ class SessionInlineImagesTest {
     }
 
     @Test
+    fun aKittyQueryIsAnsweredWithoutAPrompt() = runTest {
+        val query = InlineImageRequest(InlineImageProtocolType.KITTY, "q")
+        val session = SessionInlineImages { error("Unexpected prompt") }
+        assertTrue((session.policy("ask") as InlineImages.Ask).confirm(query))
+    }
+
+    @Test
+    fun aKittyQueryDoesNotWaitBehindAPromptAndKeepsARefusal() = runTest {
+        val query = InlineImageRequest(InlineImageProtocolType.KITTY, "q")
+        val response = CompletableDeferred<Boolean>()
+        val session = SessionInlineImages { response.await() }
+        val policy = session.policy("ask") as InlineImages.Ask
+        val image = async { policy.confirm(kitty) }
+        testScheduler.runCurrent()
+        assertTrue(policy.confirm(query))
+        response.complete(false)
+        assertFalse(image.await())
+        assertFalse(policy.confirm(query))
+    }
+
+    @Test
     fun newSessionAsksAgainAndUnknownSettingsAsk() = runTest {
         val first = SessionInlineImages { true }
         assertTrue((first.policy("ask") as InlineImages.Ask).confirm(kitty))

@@ -19,19 +19,31 @@ package org.connectbot.service
 
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import org.connectbot.terminal.InlineImageProtocolType
 import org.connectbot.terminal.InlineImages
 
 /** Keeps image consent local to one terminal session, including concurrent requests. */
 internal class SessionInlineImages(private val confirm: suspend () -> Boolean) {
     private val mutex = Mutex()
-    private var allowed: Boolean? = null
+    @Volatile private var allowed: Boolean? = null
 
     fun policy(setting: String): InlineImages = when (setting) {
         "off" -> InlineImages.Off
 
         "on" -> InlineImages.On()
 
-        else -> InlineImages.Ask {
+        else -> InlineImages.Ask { request ->
+            // A Kitty query (a=q) shows nothing, so it asks nobody and does not
+            // wait behind a prompt: termlib holds the reply until this returns.
+            // tmux's development build (next-3.9) queries every client it
+            // attaches with i=31 and stops waiting after a few seconds; a reply
+            // sent after the person confirmed was typed into the active pane as
+            // keys, ESC clearing an agent's prompt and `Gi=31;OK` left in it
+            // (2026-12-12; measured on an -L server: a reply 3 s late is taken,
+            // one 8 s late is typed). An answer already given still holds.
+            if (request.protocol == InlineImageProtocolType.KITTY && request.action == "q") {
+                return@Ask allowed != false
+            }
             mutex.withLock {
                 allowed ?: confirm().also { allowed = it }
             }
