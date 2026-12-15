@@ -238,7 +238,7 @@ android {
     dynamicFeatures += setOf(":mosh")
 
     defaultConfig {
-        applicationId = "org.connectbot"
+        applicationId = "me.xueshi.attache"
         val currentBuildNum = attacheBuildNumber.get()
         val currentVerName = attacheVersionName.get()
         // Base 12_000_000 ensures seamless upgrade over legacy 11_153_275 builds without uninstalling

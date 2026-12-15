@@ -18,6 +18,8 @@
 package org.attache.chat
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -36,6 +38,10 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -48,7 +54,9 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
@@ -56,7 +64,9 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
@@ -276,7 +286,7 @@ internal fun AgentPanel(
     var usageExpanded by rememberSaveable { mutableStateOf(false) }
     // The usage card keeps the bottom inset itself when it is there.
     val withUsage = shownProviders(usage).isNotEmpty() || usageDesktop == "not_running"
-    val groups = agents.groupBy { it.phase }
+    val groups = listEntries(agents).groupBy { it.phase }
     Column(modifier) {
         LazyColumn(
             contentPadding = PaddingValues(
@@ -315,26 +325,11 @@ internal fun AgentPanel(
                         modifier = Modifier.padding(start = 8.dp, top = 8.dp, bottom = 0.dp),
                     )
                 }
-                items(inPhase, key = { it.paneId }) { agent ->
-                    var menu by remember { mutableStateOf(false) }
-                    val carried = tags.tagsOf(agent)
-                    Box {
-                        AgentRow(
-                            agent,
-                            carried,
-                            nowSec,
-                            selected = agent.paneId == current,
-                            onClick = { onOpen(agent) },
-                            onLongClick = { menu = true },
-                        )
-                        AgentRowMenu(
-                            expanded = menu,
-                            onDismiss = { menu = false },
-                            onRename = { onRename(agent) },
-                            onClose = { onClose(agent) },
-                            onTags = { onTags(agent) },
-                            carried = carried,
-                        )
+                items(inPhase, key = { it.key }) { entry ->
+                    val rows = RowActions(tags, nowSec, current, onOpen, onRename, onClose, onTags)
+                    when (entry) {
+                        is ListEntry.Lone -> AgentItem(entry.agent, rows)
+                        is ListEntry.Window -> WindowStack(entry, rows)
                     }
                 }
             }
@@ -343,6 +338,239 @@ internal fun AgentPanel(
             UsageSection(usage, usageDesktop, expanded = usageExpanded, onExpandedChange = { usageExpanded = it })
         }
     }
+}
+
+/**
+ * One entry of the agent list: an agent alone in its window, or a window
+ * with agents in two or more of its panes, listed as one stack and filed
+ * under its most urgent agent's state (the owner's choice, 2026-12-15) — so
+ * the list still answers "which one needs me", and a window's agents are
+ * not scattered over the groups as unrelated rows.
+ */
+internal sealed interface ListEntry {
+    val key: String
+    val phase: AgentPhase
+
+    data class Lone(val agent: AgentPane) : ListEntry {
+        override val key get() = agent.paneId
+        override val phase get() = agent.phase
+    }
+
+    /** [agents] in tmux's pane order, as the chat page's strip has them. */
+    data class Window(val windowId: String, val agents: List<AgentPane>) : ListEntry {
+        override val key get() = "window-$windowId"
+
+        // AgentPhase is declared most urgent first.
+        override val phase get() = agents.minOf { it.phase }
+
+        /** The agent shown on top of the folded stack: the most urgent,
+         * the first in pane order among equals. */
+        val top get() = agents.minBy { it.phase.ordinal }
+
+        /** No agent names a window that holds several (cli/README.md, "A
+         * window's name"): its folder does. The rule says the repository,
+         * else the folder; the list has no repository, so the folder. */
+        val name get() = agents.first().let { it.path.trimEnd('/').substringAfterLast('/').ifEmpty { it.windowName } }
+    }
+}
+
+/** [agents] as the list's entries, in the order they came. */
+internal fun listEntries(agents: List<AgentPane>): List<ListEntry> {
+    val byWindow = agents.filter { it.windowId.isNotEmpty() }.groupBy { it.windowId }
+    val listed = mutableSetOf<String>()
+    return agents.mapNotNull { agent ->
+        val siblings = byWindow[agent.windowId].orEmpty()
+        when {
+            siblings.size < 2 -> ListEntry.Lone(agent)
+            !listed.add(agent.windowId) -> null
+            else -> ListEntry.Window(agent.windowId, siblings.sortedBy { it.paneId.removePrefix("%").toIntOrNull() ?: Int.MAX_VALUE })
+        }
+    }
+}
+
+/** What every row of the list needs from it, passed down as one. */
+private class RowActions(
+    val tags: TagState,
+    val nowSec: Long,
+    val current: String?,
+    val onOpen: (AgentPane) -> Unit,
+    val onRename: (AgentPane) -> Unit,
+    val onClose: (AgentPane) -> Unit,
+    val onTags: (AgentPane) -> Unit,
+)
+
+/** An agent's row and its long-press menu. Inside a window's stack the
+ * window's tags are on the stack's heading, so [showTags] is off. */
+@Composable
+private fun AgentItem(agent: AgentPane, rows: RowActions, showTags: Boolean = true) {
+    var menu by remember { mutableStateOf(false) }
+    val carried = rows.tags.tagsOf(agent)
+    Box {
+        AgentRow(
+            agent,
+            if (showTags) carried else emptyList(),
+            rows.nowSec,
+            selected = agent.paneId == rows.current,
+            onClick = { rows.onOpen(agent) },
+            onLongClick = { menu = true },
+        )
+        AgentRowMenu(
+            expanded = menu,
+            onDismiss = { menu = false },
+            onRename = { rows.onRename(agent) },
+            onClose = { rows.onClose(agent) },
+            onTags = { rows.onTags(agent) },
+            carried = carried,
+        )
+    }
+}
+
+/**
+ * A window with agents in several panes, drawn like a group of
+ * notifications: folded, its most urgent agent's row with the edge of the
+ * next card showing under it; unfolded, every agent's row on a panel under
+ * the window's name. A tap on the name or the edge unfolds it. The window
+ * of the page being read is always unfolded, so its row can be seen
+ * selected. Folded or not is this screen's own state, like a folded session
+ * in the TUI, and nothing is sent to tmux.
+ */
+@Composable
+private fun WindowStack(entry: ListEntry.Window, rows: RowActions) {
+    val holdsCurrent = entry.agents.any { it.paneId == rows.current }
+    var unfolded by rememberSaveable(entry.windowId) { mutableStateOf(false) }
+    val open = unfolded || holdsCurrent
+    val carried = rows.tags.tagsOf(entry.top)
+    if (open) {
+        Surface(
+            shape = RoundedCornerShape(18.dp),
+            // The strongest container tone: a weaker one vanished against
+            // the drawer in a dark scheme.
+            color = MaterialTheme.colorScheme.surfaceContainerHighest,
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("agentWindow-${entry.windowId}"),
+        ) {
+            Column(Modifier.padding(6.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                WindowHeading(
+                    entry.name,
+                    carried,
+                    more = null,
+                    folded = false,
+                    canFold = !holdsCurrent,
+                    onClick = { unfolded = false },
+                )
+                entry.agents.forEach { AgentItem(it, rows, showTags = false) }
+            }
+        }
+    } else {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .testTag("agentWindow-${entry.windowId}"),
+        ) {
+            WindowHeading(
+                entry.name,
+                carried,
+                more = entry.agents.size - 1,
+                folded = true,
+                canFold = true,
+                onClick = { unfolded = true },
+            )
+            AgentItem(entry.top, rows, showTags = false)
+            // The edge of the card underneath: there are more agents behind.
+            Box(
+                Modifier
+                    .padding(horizontal = 12.dp)
+                    .fillMaxWidth()
+                    .height(8.dp)
+                    .clip(RoundedCornerShape(bottomStart = 12.dp, bottomEnd = 12.dp))
+                    .background(MaterialTheme.colorScheme.outlineVariant)
+                    .clickable { unfolded = true },
+            )
+        }
+    }
+}
+
+@Composable
+private fun WindowHeading(name: String, tags: List<WindowTag>, more: Int?, folded: Boolean, canFold: Boolean, onClick: () -> Unit) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(enabled = canFold, onClick = onClick)
+            .padding(start = 8.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+    ) {
+        Text(
+            name,
+            style = MaterialTheme.typography.labelLarge,
+            fontWeight = FontWeight.SemiBold,
+            color = if (folded) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f, fill = false),
+        )
+        if (tags.isNotEmpty()) {
+            Spacer(Modifier.width(8.dp))
+            TagChips(tags)
+        }
+        Spacer(Modifier.weight(1f))
+        if (more != null) {
+            Text(
+                "+$more",
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.primary,
+            )
+        }
+        if (canFold) {
+            Icon(
+                if (folded) Icons.Filled.KeyboardArrowDown else Icons.Filled.KeyboardArrowUp,
+                contentDescription = if (folded) "Show every agent" else "Fold",
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(20.dp),
+            )
+        }
+    }
+}
+
+/**
+ * An agent's picture: its kind's mark on the kind's colour, ringed in its
+ * state's colour; an idle one is faded and has no ring. Nothing on it moves
+ * — the owner, 2026-12-15: a spinning ring costs power and says nothing a
+ * still one does not.
+ */
+@Composable
+internal fun AgentAvatar(kind: String, phase: AgentPhase, size: Dp = 28.dp) {
+    val (mark, colour) = kindMark(kind)
+    val idle = phase == AgentPhase.IDLE
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = Modifier
+            .size(size + 8.dp)
+            .then(if (idle) Modifier else Modifier.border(2.dp, phaseColor(phase), CircleShape)),
+    ) {
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+                .size(size)
+                .alpha(if (idle) 0.5f else 1f)
+                .background(colour, CircleShape),
+        ) {
+            Text(mark, color = Color.White, fontSize = (size.value * 0.46f).sp, fontWeight = FontWeight.Bold, maxLines = 1)
+        }
+    }
+}
+
+/** A kind's mark and colour. U+FE0E keeps ✳ a text character; without it
+ * Android may draw the emoji. */
+private fun kindMark(kind: String): Pair<String, Color> = when (kind) {
+    "claude" -> "✳︎" to Color(0xFFD97757)
+    "codex" -> "◎" to Color(0xFF1D1D1F)
+    "agy" -> "▲" to Color(0xFF4A7CF0)
+    "gemini" -> "✦" to Color(0xFF3C7BEB)
+    "grok" -> "X" to Color(0xFF3A3A3C)
+    else -> kind.take(1).uppercase().ifEmpty { "?" } to Color(0xFF7A7468)
 }
 
 @Composable
@@ -381,14 +609,10 @@ private fun AgentRow(
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+            modifier = Modifier.padding(start = 10.dp, end = 14.dp, top = 9.dp, bottom = 9.dp),
         ) {
-            Box(
-                Modifier
-                    .size(10.dp)
-                    .background(phaseColor(agent.phase), CircleShape),
-            )
-            Spacer(Modifier.width(12.dp))
+            AgentAvatar(agent.kind, agent.phase)
+            Spacer(Modifier.width(10.dp))
             Column(Modifier.weight(1f)) {
                 Text(
                     agent.title,

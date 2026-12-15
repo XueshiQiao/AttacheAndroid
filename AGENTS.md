@@ -61,6 +61,15 @@ Do not overwrite unrelated local changes. Keep edits scoped to the requested beh
    - It is built from `tsnet-bridge/` by `scripts/build-tsnet.sh` and never committed (the owner's global gitignore ignores `*.so`). The Gradle task `buildTsnet`, which `preBuild` depends on, runs the script on every build — never judged up to date, the owner's rule (2026-12-10); with Go's build cache it takes 0.5–1.7 s — and fails the build when it cannot: it needs Go and the NDK. Do not remove that dependency or build around it.
    - Why: b138 (2026-12-09) was assembled in a fresh git worktree, which had no copy of the library, and packaging took jniLibs as it was. The APK installed fine and the app could reach no Tailscale address; the network card said "this device's architecture has no libattache_tsnet.so". Before sending any APK, `unzip -l <apk> | grep libattache_tsnet` must list it.
 
+## The package is `me.xueshi.attache`
+
+The application id is `me.xueshi.attache` from b148 (the owner, 2026-12-15). Before that every build was `org.connectbot` — the same id as the real ConnectBot — because b36 (2026-11-03) said it moved to `me.xueshi.attache` but only dropped the debug build's `.debug` suffix. The Kotlin packages and `namespace` stay `org.connectbot`; only the id changed.
+
+- Android treats a new id as a new app, so the first start of `me.xueshi.attache` takes the old app's data through `AttacheMigrationProvider`: the old app streams its databases, preferences and `files/` (Tailscale's node included) to an app signed with the same certificate, and the new one unpacks them once (`files/.migrated_from_connectbot`). Checked on the emulator with b147 holding a probe host: the host, a preference and a Tailscale file all arrived.
+- Not taken: saved SSH passwords and biometric keys, which are sealed with Android Keystore keys only the old id can use; and per-app grants (notifications, installing APKs, the accessibility service for voice input, the battery whitelist set by `scripts/configure-background-keepalive.sh`), which are given again.
+- The old app has to be uninstalled once the new one is confirmed: both would otherwise run the same Tailscale node.
+- Do not change the id again: the next change would need this whole migration again.
+
 ## No WebView, anywhere, for anything
 
 No `android.webkit.WebView`, not as a renderer for one widget and not "only as a drawing engine with JavaScript off". The owner ruled this on 2026-11-15: the chat page is exactly the kind of view a WebView suits and it was built in Compose on purpose, so a WebView does not come in through the side door for a diagram, a table, a preview or anything else. A feature that can only be had with one is a feature this app does not have. The worked example: Mermaid diagrams were first drawn by loading attache-cli's SVG into a WebView (b115); that was thrown out, and attache-cli draws a PNG that `ChatDiagram` shows as a bitmap. When Compose cannot draw something, move the rendering to attache-cli and ship pixels, or leave the content as text. The desktop app's AGENTS.md has the same rule.

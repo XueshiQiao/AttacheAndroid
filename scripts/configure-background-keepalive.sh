@@ -8,12 +8,11 @@
 #
 # Examples:
 #   ./scripts/configure-background-keepalive.sh
-#   ./scripts/configure-background-keepalive.sh org.connectbot.debug 403GAA008U65200
-#   ./scripts/configure-background-keepalive.sh org.connectbot
+#   ./scripts/configure-background-keepalive.sh me.xueshi.attache <adb_serial>
 
 set -euo pipefail
 
-PKG="${1:-org.connectbot.debug}"
+PKG="${1:-me.xueshi.attache}"
 SERIAL="${2:-}"
 
 ADB_CMD=(adb)

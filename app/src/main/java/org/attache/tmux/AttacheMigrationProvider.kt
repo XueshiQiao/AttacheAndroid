@@ -1,3 +1,20 @@
+/*
+ * ConnectBot: simple, powerful, open-source SSH client for Android
+ * Copyright 2026 Kenny Root
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
 package org.attache.tmux
 
 import android.content.ContentProvider
@@ -23,7 +40,15 @@ import java.util.zip.ZipOutputStream
 /**
  * Signature-protected local migration provider that streams `databases/`,
  * `shared_prefs/`, and `files/tailscale/` (plus `files/fonts/`) from the legacy
- * `org.connectbot.debug` package to the new `me.xueshi.attache` package on the same device.
+ * package to the new `me.xueshi.attache` package on the same device.
+ *
+ * The legacy package is `org.connectbot`. b36 (2026-11-03) was meant to move
+ * to `me.xueshi.attache` but only dropped the debug build's `.debug` suffix,
+ * so every build from then until 2026-12-15 was installed as `org.connectbot`
+ * — and each of them carries this provider, which is what lets the first
+ * `me.xueshi.attache` build take the hosts, keys and Tailscale node over.
+ * Saved passwords are not taken: they are sealed with an Android Keystore key
+ * only the old package can use, and so are keys kept behind biometrics.
  *
  * Security:
  * - Strictly verifies `PackageManager.checkSignatures(myUid, callingUid) == SIGNATURE_MATCH`
@@ -195,8 +220,8 @@ class AttacheMigrationProvider : ContentProvider() {
     ): Int = 0
 
     companion object {
-        private const val LEGACY_PACKAGE_NAME = "org.connectbot.debug"
-        private const val LEGACY_MIGRATION_URI = "content://org.connectbot.debug.migration/archive"
+        private const val LEGACY_PACKAGE_NAME = "org.connectbot"
+        private const val LEGACY_MIGRATION_URI = "content://org.connectbot.migration/archive"
         private const val MARKER_FILE_NAME = ".migrated_from_connectbot"
 
         @Volatile
