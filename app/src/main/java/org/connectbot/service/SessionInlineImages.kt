@@ -25,7 +25,11 @@ import org.connectbot.terminal.InlineImages
 /** Keeps image consent local to one terminal session, including concurrent requests. */
 internal class SessionInlineImages(private val confirm: suspend () -> Boolean) {
     private val mutex = Mutex()
+
     @Volatile private var allowed: Boolean? = null
+
+    /** The person said no to images in this session. */
+    val refused: Boolean get() = allowed == false
 
     fun policy(setting: String): InlineImages = when (setting) {
         "off" -> InlineImages.Off
@@ -41,6 +45,8 @@ internal class SessionInlineImages(private val confirm: suspend () -> Boolean) {
             // keys, ESC clearing an agent's prompt and `Gi=31;OK` left in it
             // (2026-12-12; measured on an -L server: a reply 3 s late is taken,
             // one 8 s late is typed). An answer already given still holds.
+            // termlib asks this on the main thread, which can still be late;
+            // KittyQueryReplies answers first, off it, and drops this answer.
             if (request.protocol == InlineImageProtocolType.KITTY && request.action == "q") {
                 return@Ask allowed != false
             }

@@ -321,6 +321,19 @@ class TerminalBridge {
         }.await()
     }
 
+    /** Answers tmux's image query before termlib can be late with it. */
+    private val kittyQueries = KittyQueryReplies()
+
+    /** Called by the relay, off the main thread, with bytes from the host
+     * just before termlib reads them. With images off termlib answers
+     * nothing, so neither does this. */
+    internal fun answerImageQueries(bytes: ByteArray) {
+        if (inlineImagesSetting == "off") return
+        for (reply in kittyQueries.incoming(bytes, refused = sessionInlineImages.refused)) {
+            enqueueTransportOperation(TransportOperation.WriteData(reply, keyboard = false))
+        }
+    }
+
     private var profileObservationJob: Job? = null
 
     val manager: TerminalManager
@@ -514,6 +527,7 @@ class TerminalBridge {
             defaultForeground = Color(defaultFgColor),
             defaultBackground = Color(defaultBgColor),
             onKeyboardInput = { data ->
+                if (kittyQueries.isAnsweredAlready(data)) return@create
                 enqueueTransportOperation(TransportOperation.WriteData(data, keyboard = true), semanticInputConnection)
                 if (data.isNotEmpty() && (data.last() == '\r'.code.toByte() || data.last() == '\n'.code.toByte())) {
                     Handler(Looper.getMainLooper()).post {
