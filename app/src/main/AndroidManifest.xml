@@ -29,10 +29,6 @@
 	<uses-permission android:name="android.permission.FOREGROUND_SERVICE_REMOTE_MESSAGING" />
 	<uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
-	<queries>
-		<package android:name="org.connectbot" />
-	</queries>
-
 	<uses-feature android:name="android.hardware.touchscreen" android:required="false"/>
 
 	<supports-screens
@@ -222,11 +218,6 @@
 				android:name="android.support.FILE_PROVIDER_PATHS"
 				android:resource="@xml/attache_file_paths" />
 		</provider>
-
-		<provider
-			android:name="org.attache.tmux.AttacheMigrationProvider"
-			android:authorities="${applicationId}.migration"
-			android:exported="true" />
 
 		<meta-data
 			android:name="com.google.android.backup.api_key"

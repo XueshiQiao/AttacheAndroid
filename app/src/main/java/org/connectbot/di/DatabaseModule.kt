@@ -27,7 +27,6 @@ import dagger.Provides
 import dagger.hilt.InstallIn
 import dagger.hilt.android.qualifiers.ApplicationContext
 import dagger.hilt.components.SingletonComponent
-import org.attache.tmux.AttacheMigrationProvider
 import org.connectbot.data.ConnectBotDatabase
 import org.connectbot.data.EntityIds
 import org.connectbot.data.keyboard.KeyboardDefaults
@@ -42,7 +41,6 @@ object DatabaseModule {
     @Provides
     @Singleton
     fun provideConnectBotDatabase(@ApplicationContext context: Context): ConnectBotDatabase {
-        AttacheMigrationProvider.migrateFromLegacyPackageIfNeeded(context)
         return Room.databaseBuilder(
             context,
             ConnectBotDatabase::class.java,

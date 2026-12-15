@@ -65,9 +65,8 @@ Do not overwrite unrelated local changes. Keep edits scoped to the requested beh
 
 The application id is `me.xueshi.attache` from b148 (the owner, 2026-12-15). Before that every build was `org.connectbot` — the same id as the real ConnectBot — because b36 (2026-11-03) said it moved to `me.xueshi.attache` but only dropped the debug build's `.debug` suffix. The Kotlin packages and `namespace` stay `org.connectbot`; only the id changed.
 
-- Android treats a new id as a new app, so the first start of `me.xueshi.attache` takes the old app's data through `AttacheMigrationProvider`: the old app streams its databases, preferences and `files/` (Tailscale's node included) to an app signed with the same certificate, and the new one unpacks them once (`files/.migrated_from_connectbot`). Checked on the emulator with b147 holding a probe host: the host, a preference and a Tailscale file all arrived.
-- Not taken: saved SSH passwords and biometric keys, which are sealed with Android Keystore keys only the old id can use; and per-app grants (notifications, installing APKs, the accessibility service for voice input, the battery whitelist set by `scripts/configure-background-keepalive.sh`), which are given again.
-- The old app has to be uninstalled once the new one is confirmed: both would otherwise run the same Tailscale node.
+- Android treats a new id as a new app. b148 and b149 carried `AttacheMigrationProvider`, through which the first start of `me.xueshi.attache` took the old app's databases, preferences and `files/` (Tailscale's node included), signature-checked. Saved SSH passwords and biometric keys could not move (Keystore keys belong to the old id), nor per-app grants.
+- The owner's phone and tablet were both on the new id by b149, so b150 removed the provider, its manifest entries and its calls (2026-12-15). `git log -S AttacheMigrationProvider` has it if a device ever needs moving again.
 - Do not change the id again: the next change would need this whole migration again.
 
 ## No WebView, anywhere, for anything
