@@ -59,4 +59,16 @@ object RecentAgents {
             .take(limit)
             .toList()
     }
+
+    /**
+     * Where a chat page goes when the agent it shows was closed from its
+     * own drawer: the agent looked at most recently before it, else the
+     * first one in the list, else nowhere (null), and the page goes back.
+     * The owner's rule, 2026-12-16: closing one window must not leave the
+     * chat while other agents are there to read.
+     */
+    fun afterClosing(visits: List<AgentVisit>, agents: List<AgentPane>, closed: String): AgentPane? {
+        val left = agents.filter { it.paneId != closed }
+        return offer(visits, left, current = closed, limit = 1).firstOrNull()?.first ?: left.firstOrNull()
+    }
 }

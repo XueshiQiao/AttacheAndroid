@@ -326,8 +326,16 @@ fun AgentChatScreen(
                     when {
                         !ok -> drawerScope.launch { snackbar.showSnackbar("Could not close: the host did not answer") }
 
-                        // This page's own agent is gone: nothing is left here to read.
-                        target.paneId == viewModel.paneId -> onNavigateBack()
+                        // This page's own agent is gone: show another one, and
+                        // go back to the list only when none is left.
+                        target.paneId == viewModel.paneId -> {
+                            val next = RecentAgents.afterClosing(
+                                RecentAgents.visits.value[viewModel.hostId].orEmpty(),
+                                state.allAgents,
+                                closed = target.paneId,
+                            )
+                            if (next != null) onOpenAgent(next) else onNavigateBack()
+                        }
                     }
                 }
             },

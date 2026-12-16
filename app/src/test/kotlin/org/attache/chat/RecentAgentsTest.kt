@@ -18,6 +18,7 @@
 package org.attache.chat
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Test
 import java.util.UUID
 
@@ -54,5 +55,32 @@ class RecentAgentsTest {
         val visits = (1..8).map { AgentVisit("%$it", it.toLong()) }
         val offered = RecentAgents.offer(visits, (1..8).map { agent("%$it") }, current = "%0")
         assertEquals(5, offered.size)
+    }
+
+    @Test
+    fun afterClosingGoesToTheAgentSeenMostRecentlyBeforeIt() {
+        val visits = listOf(AgentVisit("%3", 30), AgentVisit("%2", 20), AgentVisit("%1", 10))
+        val next = RecentAgents.afterClosing(visits, listOf(agent("%1"), agent("%2"), agent("%3")), closed = "%3")
+        assertEquals("%2", next?.paneId)
+    }
+
+    @Test
+    fun afterClosingSkipsRecentAgentsThatAreGone() {
+        val visits = listOf(AgentVisit("%3", 30), AgentVisit("%2", 20), AgentVisit("%1", 10))
+        val next = RecentAgents.afterClosing(visits, listOf(agent("%1"), agent("%3")), closed = "%3")
+        assertEquals("%1", next?.paneId)
+    }
+
+    @Test
+    fun afterClosingFallsBackToTheFirstInTheList() {
+        val visits = listOf(AgentVisit("%3", 30))
+        val next = RecentAgents.afterClosing(visits, listOf(agent("%3"), agent("%5"), agent("%4")), closed = "%3")
+        assertEquals("%5", next?.paneId)
+    }
+
+    @Test
+    fun afterClosingTheLastAgentGoesNowhere() {
+        assertNull(RecentAgents.afterClosing(listOf(AgentVisit("%3", 30)), listOf(agent("%3")), closed = "%3"))
+        assertNull(RecentAgents.afterClosing(emptyList(), emptyList(), closed = "%3"))
     }
 }
