@@ -346,7 +346,19 @@ class TmuxControl(
     /** Which host this is, so the list of files it pushed is kept apart from
      * every other host's: a path from one computer means nothing on another. */
     private val hostKey: String? = null,
+    /** How this connection reaches the host right now ("direct", "peer
+     * relay bj-relay", "DERP nue", "no tailscale"), for a timing: a transfer
+     * says which path it actually took. Reads tsnet's status; call off the
+     * main thread. */
+    private val routePath: () -> String? = { null },
 ) {
+    /** [routePath] off the main thread, for a timing. */
+    suspend fun routeNow(): String? = withContext(Dispatchers.IO) { runCatching(routePath).getOrNull() }
+
+    /** Set by [cancelActiveDownload], so a download that ends cancelled
+     * says whether the person stopped it or the connection went. */
+    @Volatile private var downloadCancelledByPerson = false
+
     private val _state = MutableStateFlow(TmuxState())
     val state: StateFlow<TmuxState> = _state.asStateFlow()
 
@@ -491,11 +503,21 @@ class TmuxControl(
             hostLinkComing = true
             val began = System.currentTimeMillis()
             var why = "could not open the channel"
-            val opened = part("daemon link") {
-                open(command) { stdout, write, stderr ->
-                    why = hostLink.run(stdout, write)
-                    val err = stderr().trim()
-                    if (err.isNotEmpty()) why += " ($err)"
+            val opened = kotlinx.coroutines.coroutineScope {
+                // A reconnect nobody tapped for has no screen to say it is
+                // done; it is done when the link is, or it stayed open until
+                // the next one and read "abandoned" after minutes.
+                val ender = launch { if (hostLink.awaitReady(LINK_READY_WAIT_MS)) endReconnectFlow() }
+                try {
+                    part("daemon link") {
+                        open(command) { stdout, write, stderr ->
+                            why = hostLink.run(stdout, write)
+                            val err = stderr().trim()
+                            if (err.isNotEmpty()) why += " ($err)"
+                        }
+                    }
+                } finally {
+                    ender.cancel()
                 }
             }
             hostLinkComing = false
@@ -516,7 +538,16 @@ class TmuxControl(
      * test standing in for it. */
     internal fun cliInstalled(path: String?) {
         timing { org.attache.link.Timing.mark(it, if (path != null) "attache-host: ready" else "attache-host: not available") }
+        // Without attache-host (or a channel for the link) there is no link
+        // to wait for: the reconnect is as done as it gets.
+        if (path == null || hostChannel == null) endReconnectFlow()
         cliPath.complete(path)
+    }
+
+    /** Ends this host's "reconnect host" flow, never an "open host" one:
+     * that one ends when its list is drawn. */
+    private fun endReconnectFlow() {
+        timing { key -> if (org.attache.link.Timing.nameOf(key) == "reconnect host") org.attache.link.Timing.end(key) }
     }
 
     /** Runs [block] as the part [name] of this host's open Timing flow:
@@ -617,16 +648,30 @@ class TmuxControl(
                                 org.attache.link.Timing.mark(timing, "download started")
                                 val began = System.nanoTime()
                                 var bytes = 0L
-                                val received = AttacheFileStorage.receiveRemoteFile(
-                                    context = ctx,
-                                    control = this@TmuxControl,
-                                    remotePath = remotePath,
-                                    onProgress = { progress ->
-                                        bytes = progress.downloadedBytes
-                                        _activeDownload.value = progress
-                                    },
-                                )
+                                downloadCancelledByPerson = false
+                                val received = try {
+                                    AttacheFileStorage.receiveRemoteFile(
+                                        context = ctx,
+                                        control = this@TmuxControl,
+                                        remotePath = remotePath,
+                                        onProgress = { progress ->
+                                            bytes = progress.downloadedBytes
+                                            _activeDownload.value = progress
+                                        },
+                                    )
+                                } catch (e: CancellationException) {
+                                    // Recorded here, or not at all: nothing after
+                                    // this runs once the job is cancelled. Before,
+                                    // a cancel was logged as a failure and its
+                                    // timing left open until it read "abandoned".
+                                    val why = if (downloadCancelledByPerson) "cancelled by the person" else "cancelled: the connection closed"
+                                    org.attache.link.Timing.attr(timing, "bytes", bytes)
+                                    org.attache.link.Timing.end(timing, why)
+                                    Timber.i("Download %s: %s", why, remotePath)
+                                    throw e
+                                }
                                 val ms = (System.nanoTime() - began) / 1_000_000
+                                routeNow()?.let { org.attache.link.Timing.attr(timing, "path", it) }
                                 org.attache.link.Timing.attr(timing, "bytes", bytes)
                                 org.attache.link.Timing.attr(timing, "speed", org.attache.link.Timing.speed(bytes, ms))
                                 org.attache.link.Timing.attr(timing, "type", displayName.substringAfterLast('.', "none").take(8))
@@ -1019,6 +1064,7 @@ class TmuxControl(
         // Unrecorded, the host's @attache_push still names the file on the
         // next connection and the whole download starts again from byte 0.
         currentDownloadPath?.let { pendingPushTokensByPath.remove(it) }?.let(::markPushHandled)
+        if (currentDownloadJob?.isActive == true) downloadCancelledByPerson = true
         currentDownloadJob?.cancel()
         currentDownloadJob = null
         activeOrQueuedPaths.clear()
@@ -1924,6 +1970,9 @@ class TmuxControl(
         /** How long a watch or question waits for the link being opened
          * before it takes a channel of its own. */
         private const val LINK_WAIT_MS = 3_000L
+        /** How long a reconnect's flow waits for the link before it is left
+         * to be swept as abandoned. */
+        private const val LINK_READY_WAIT_MS = 60_000L
         private const val CLI_WAIT_MS = 60_000L
         private const val SCROLL_REFRESH_DEBOUNCE_MS = 180L
         private val SESSION_ID = Regex("^\\$\\d+$")

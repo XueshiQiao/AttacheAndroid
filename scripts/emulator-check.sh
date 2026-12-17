@@ -211,6 +211,18 @@ head -c 1048576 /dev/urandom > "$RUN/sample.bin"
 h send "$RUN/sample.bin" >/dev/null 2>&1 || say "note: attache-host send failed"
 for _ in $(seq 1 60); do h device timings -n 50 2>/dev/null | grep -q ' receive file — ' && break; sleep 1; done
 sleep 2
+# A download the person cancels: the timing says so, not "failed" or
+# "abandoned" (b160 logged a cancel as a failure). 300 MB, so it is still
+# going when the Files sheet's Cancel is tapped.
+head -c 314572800 /dev/zero > "$RUN/big.bin"
+h send "$RUN/big.bin" >/dev/null 2>&1 || say "note: attache-host send failed"
+if tap '\|Files\|' 20 && tap '\|取消\|' 30; then
+    for _ in $(seq 1 30); do h device timings -n 50 2>/dev/null | grep -q 'cancelled by the person' && break; sleep 1; done
+else
+    say "note: no Cancel on the Files sheet:"; ui | cut -d'|' -f2 | grep -v '^$' | head -12
+fi
+"$ADB" shell input keyevent KEYCODE_BACK
+rm -f "$RUN/big.bin"
 
 if [ -n "${DEBUG_UI:-}" ]; then say "--- the app's log:"; h device call logs --args '{"n":400}' 2>&1 | grep -iE 'timing|send|input|refus|error' | tail -30; fi
 
@@ -242,6 +254,14 @@ need "send message" "input: stream opened" "input: answered" "typed into the age
 need "send file" "upload: sftp channel open" "upload: sftp ready" "upload: file open" "upload: first bytes confirmed" "upload: all bytes confirmed"
 need "receive file" "download started" "sftp: sftp channel open" "sftp: sftp ready" "sftp: file open" "sftp: first bytes"
 need "open device link"
+# Each transfer says which path it took (here no Tailscale; on the phone
+# "direct", "peer relay <name>" or "DERP <region>"), and never an address.
+for name in "send file" "receive file"; do
+    if flow "$name" | grep -q 'path=no tailscale'; then say "ok   $name: says its path"; else
+        say "FAIL $name: no path"; FAILED=$((FAILED + 1)); fi
+done
+if grep -q ' receive file — .*cancelled by the person' <<<"$TIMINGS"; then say "ok   a cancelled download says the person cancelled it"; else
+    say "FAIL the cancelled download is not recorded as cancelled"; FAILED=$((FAILED + 1)); fi
 
 # --- a copy of the host: random letters in its name, tmux all the same -----
 # The copy's name no longer reads "tmux …", so it gets the default target:

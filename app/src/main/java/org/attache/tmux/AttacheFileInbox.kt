@@ -416,6 +416,10 @@ object AttacheFileStorage {
                 kind = classifyFileName(finalFile.name),
                 apkVersionLabel = extractApkVersionLabel(context, finalFile),
             )
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            // A cancel is not a failure: the caller records it as one.
+            tempFile.delete()
+            throw e
         } catch (e: Exception) {
             Timber.w(e, "Failed to receive remote file: %s", remotePath)
             tempFile.delete()

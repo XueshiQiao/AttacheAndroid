@@ -91,6 +91,7 @@ import (
 
 	"tailscale.com/client/local"
 	"tailscale.com/ipn"
+	"tailscale.com/ipn/ipnstate"
 	"tailscale.com/net/netmon"
 	"tailscale.com/tsnet"
 )
@@ -409,7 +410,10 @@ type peerInfoJSON struct {
 	Active    bool     `json:"active"`
 	Relay     string   `json:"relay"`
 	PeerRelay string   `json:"peerRelay"`
-	Direct    string   `json:"direct"`
+	// The Peer Relay's own name on the tailnet, so a screen or a timing
+	// can say which relay without its public address.
+	PeerRelayName string `json:"peerRelayName"`
+	Direct        string `json:"direct"`
 }
 
 type statusJSON struct {
@@ -725,15 +729,16 @@ func Java_org_attache_tailscale_TsnetNative_nativeStatusJson(
 			ips = append(ips, ip.String())
 		}
 		pInfo := peerInfoJSON{
-			HostName:  peer.HostName,
-			DNSName:   strings.TrimSuffix(peer.DNSName, "."),
-			IPs:       ips,
-			OS:        peer.OS,
-			Online:    peer.Online,
-			Active:    peer.Active,
-			Relay:     peer.Relay,
-			PeerRelay: peer.PeerRelay,
-			Direct:    peer.CurAddr,
+			HostName:      peer.HostName,
+			DNSName:       strings.TrimSuffix(peer.DNSName, "."),
+			IPs:           ips,
+			OS:            peer.OS,
+			Online:        peer.Online,
+			Active:        peer.Active,
+			Relay:         peer.Relay,
+			PeerRelay:     peer.PeerRelay,
+			PeerRelayName: relayName(st, peer.PeerRelay),
+			Direct:        peer.CurAddr,
 		}
 		out.Peers = append(out.Peers, pInfo)
 	}
@@ -886,9 +891,10 @@ func Java_org_attache_tailscale_TsnetNative_nativeOpenTcpForwarder(
 	return C.jint(localPort)
 }
 
-// How the peer at ip is reached now: "direct", "relay <DERP region>", or
-// "unknown". Right after a first dial it is often the relay, until a
-// direct path is found.
+// How the peer at ip is reached now: "direct", "peer relay <its name>",
+// "DERP <region>", or "unknown". Right after a first dial it is often
+// DERP, until a direct or Peer Relay path is found. No address is in it:
+// the label goes into timings that leave the phone.
 func peerPath(s *tsnet.Server, ip string) string {
 	lc, err := s.LocalClient()
 	if err != nil {
@@ -906,21 +912,54 @@ func peerPath(s *tsnet.Server, ip string) string {
 		}
 		for _, a := range peer.TailscaleIPs {
 			if a.String() == ip {
-				return describePath(peer.CurAddr, peer.Relay)
+				return describePath(peer.CurAddr, peer.PeerRelay, relayName(st, peer.PeerRelay), peer.Relay)
 			}
 		}
 	}
 	return "unknown"
 }
 
-func describePath(curAddr, relay string) string {
+// peer.Relay is the peer's home DERP region whether or not DERP carries
+// anything, so it says DERP only when neither a direct nor a Peer Relay
+// path is in use. Before this, a path through a Peer Relay read "relay
+// nue" — the Mac's home DERP — and was taken for DERP.
+func describePath(curAddr, peerRelay, peerRelayName, derp string) string {
 	switch {
 	case curAddr != "":
 		return "direct"
-	case relay != "":
-		return "relay " + relay
+	case peerRelay != "" && peerRelayName != "":
+		return "peer relay " + peerRelayName
+	case peerRelay != "":
+		return "peer relay"
+	case derp != "":
+		return "DERP " + derp
 	}
 	return "unknown"
+}
+
+// relayName finds which tailnet node a Peer Relay endpoint
+// ("ip:port:vni:N") belongs to, by the endpoint's address among the
+// nodes' own ones; "" when no node has it.
+func relayName(st *ipnstate.Status, peerRelay string) string {
+	ep := peerRelay
+	if i := strings.Index(ep, ":vni:"); i >= 0 {
+		ep = ep[:i]
+	}
+	ap, err := netip.ParseAddrPort(ep)
+	if err != nil || st == nil {
+		return ""
+	}
+	for _, peer := range st.Peer {
+		if peer == nil {
+			continue
+		}
+		for _, a := range peer.Addrs {
+			if pa, err := netip.ParseAddrPort(a); err == nil && pa.Addr() == ap.Addr() {
+				return peer.HostName
+			}
+		}
+	}
+	return ""
 }
 
 //export Java_org_attache_tailscale_TsnetNative_nativeLogTail

@@ -144,6 +144,9 @@ fun TailscaleScreen(
         TailscaleManager.refreshStatusNow()
     }
     val state by TailscaleManager.uiState.collectAsState()
+    // Public addresses, the email and the tailnet's domain are masked until
+    // asked for (the owner's call, 2026-12-17); copying still copies them whole.
+    var reveal by remember { mutableStateOf(false) }
 
     Scaffold(
         topBar = {
@@ -178,14 +181,14 @@ fun TailscaleScreen(
             if (!state.nativeAvailable) {
                 Callout("这台设备的架构没有带 libattache_tsnet.so（需要 arm64-v8a），内置 Tailscale 用不了。")
             }
-            IdentityCard(state)
+            IdentityCard(state, reveal, onToggleReveal = { reveal = !reveal })
             if (state.status.error.isNotEmpty()) Callout("错误：${state.status.error}")
             if (state.enabled) {
                 SectionLabel("连接检查")
-                CheckList(state)
+                CheckList(state, reveal)
                 if (state.status.peers.isNotEmpty()) {
                     SectionLabel("设备 · ${state.status.peers.count { it.online }} 台在线")
-                    PeerList(state.status.peers)
+                    PeerList(state.status.peers, reveal)
                 }
             } else {
                 Text(
@@ -204,7 +207,7 @@ fun TailscaleScreen(
 
 /** Design 1's top card: who this node is on the tailnet. */
 @Composable
-private fun IdentityCard(state: TailscaleUiState) {
+private fun IdentityCard(state: TailscaleUiState, reveal: Boolean, onToggleReveal: () -> Unit) {
     val context = LocalContext.current
     val st = state.status
     val (dot, label) = when {
@@ -229,6 +232,18 @@ private fun IdentityCard(state: TailscaleUiState) {
             Box(Modifier.size(8.dp).clip(CircleShape).background(dot))
             Spacer(Modifier.width(6.dp))
             Text(label, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = dot)
+            Spacer(Modifier.weight(1f))
+            // Only while there is something to mask.
+            if (state.enabled && st.running) Text(
+                if (reveal) "隐藏地址和邮箱" else "显示完整地址",
+                fontSize = 12.sp,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable(onClick = onToggleReveal)
+                    .padding(horizontal = 6.dp, vertical = 2.dp)
+                    .testTag("tailscaleReveal"),
+            )
         }
         Text(
             st.selfHostname.ifEmpty { state.hostname },
@@ -246,13 +261,11 @@ private fun IdentityCard(state: TailscaleUiState) {
             )
         }
         Spacer(Modifier.height(4.dp))
-        // One line each, no separator between them (asked for).
-        if (st.tailnetName.isNotEmpty()) {
-            Text(st.tailnetName, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
+        // The tailnet's name (the account's email, for a personal tailnet)
+        // is shown once, under "Tailscale 已登录" below, not here too.
         if (st.selfDnsName.isNotEmpty()) {
             Text(
-                st.selfDnsName,
+                Redact.magicDns(st.selfDnsName, reveal),
                 fontSize = 12.sp,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
@@ -278,7 +291,7 @@ private data class Check(
 
 /** The four steps between this app and a computer on the tailnet. */
 @Composable
-private fun CheckList(state: TailscaleUiState) {
+private fun CheckList(state: TailscaleUiState, reveal: Boolean) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val st = state.status
@@ -286,7 +299,7 @@ private fun CheckList(state: TailscaleUiState) {
     val bind = st.bind
 
     val login = when {
-        st.running -> Check(Mark.GOOD, "Tailscale 已登录", st.tailnetName)
+        st.running -> Check(Mark.GOOD, "Tailscale 已登录", Redact.tailnetName(st.tailnetName, reveal))
         st.backendState == "NeedsLogin" -> Check(Mark.BAD, "还没有登录 Tailscale", "用浏览器登录一次，之后会记住") {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 6.dp)) {
                 Button(
@@ -319,12 +332,12 @@ private fun CheckList(state: TailscaleUiState) {
     }
 
     val physical = if (net.physical.isNotEmpty()) {
-        Check(Mark.GOOD, "选到物理网络：${net.physical.substringBefore(" · ")}", net.physical.substringAfter(" · ", ""), mono = true)
+        Check(Mark.GOOD, "选到物理网络：${net.physical.substringBefore(" · ")}", Redact.addresses(net.physical.substringAfter(" · ", ""), reveal), mono = true)
     } else {
         Check(Mark.BAD, "没有可用的物理网络", "Wi-Fi 和移动数据都没有连上")
     }
 
-    val vpnWhere = (listOf(net.vpnInterface.ifEmpty { "未知网卡" }) + net.vpnAddresses).joinToString(" · ")
+    val vpnWhere = Redact.addresses((listOf(net.vpnInterface.ifEmpty { "未知网卡" }) + net.vpnAddresses).joinToString(" · "), reveal)
     val blocked = net.vpnApplies && (bind.last == "failed" || (bind.last != "ok" && net.vpnBypassable == false))
     val vpn = when {
         !net.vpnApplies -> Check(Mark.GOOD, "没有 VPN 挡路", "Attaché 的流量不经过任何 VPN")
@@ -356,7 +369,7 @@ private fun CheckList(state: TailscaleUiState) {
         login.mark == Mark.BAD || physical.mark == Mark.BAD || vpn.mark == Mark.BAD -> Check(
             Mark.PENDING,
             "到其他设备的线路",
-            "修好上面那一步以后再看" + (active.firstOrNull()?.let { "；现在 ${it.hostname} 走的是 ${TailscaleManager.formatPeerRoute(it)}" } ?: ""),
+            "修好上面那一步以后再看" + (active.firstOrNull()?.let { "；现在 ${it.hostname} 走的是 ${TailscaleManager.formatPeerRoute(it, reveal)}" } ?: ""),
         )
         active.isEmpty() -> Check(Mark.PENDING, "还没有连过其他设备", "连上一台主机以后，这里会显示走的是哪条线路")
         active.any { it.direct.isBlank() && it.peerRelay.isBlank() } -> {
@@ -365,11 +378,11 @@ private fun CheckList(state: TailscaleUiState) {
         }
         active.any { it.direct.isBlank() } -> {
             val p = active.first { it.direct.isBlank() }
-            Check(Mark.GOOD, "经 Peer Relay 连到 ${p.hostname}", p.peerRelay.substringBefore(":vni:"), mono = true)
+            Check(Mark.GOOD, "经 Peer Relay 连到 ${p.hostname}", TailscaleManager.peerRelayLabel(p, reveal), mono = true)
         }
         else -> {
             val p = active.first()
-            Check(Mark.GOOD, "直连 ${p.hostname}", p.direct, mono = true)
+            Check(Mark.GOOD, "直连 ${p.hostname}", Redact.address(p.direct, reveal), mono = true)
         }
     }
 
@@ -451,7 +464,7 @@ private fun MarkDisc(mark: Mark) {
 // ------------------------------------------------------------------- peers
 
 @Composable
-private fun PeerList(peers: List<TailscalePeer>) {
+private fun PeerList(peers: List<TailscalePeer>, reveal: Boolean) {
     val context = LocalContext.current
     Column(
         modifier = Modifier
@@ -473,14 +486,14 @@ private fun PeerList(peers: List<TailscalePeer>) {
                 Spacer(Modifier.width(10.dp))
                 Column(Modifier.weight(1f)) {
                     Text(
-                        peer.hostname.ifBlank { peer.dnsName },
+                        peer.hostname.ifBlank { Redact.magicDns(peer.dnsName, reveal) },
                         fontSize = 14.sp,
                         fontWeight = FontWeight.Medium,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                     Text(
-                        listOf(TailscaleManager.formatPeerRoute(peer), ip).filter { it.isNotEmpty() }.joinToString(" · "),
+                        listOf(TailscaleManager.formatPeerRoute(peer, reveal), ip).filter { it.isNotEmpty() }.joinToString(" · "),
                         fontSize = 12.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,

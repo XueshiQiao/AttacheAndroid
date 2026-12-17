@@ -453,6 +453,7 @@ class AgentChatViewModel @Inject constructor(
                 val ms = (System.nanoTime() - began) / 1_000_000
                 org.attache.link.Timing.attr(timing, "bytes", sent)
                 org.attache.link.Timing.attr(timing, "speed", org.attache.link.Timing.speed(sent, ms))
+                tmux.routeNow()?.let { org.attache.link.Timing.attr(timing, "path", it) }
                 if (path != null) org.attache.link.Timing.end(timing) else org.attache.link.Timing.fail(timing, "not uploaded")
                 _uiState.update { s ->
                     if (path == null) {

@@ -829,6 +829,9 @@ open class SSH : AbsTransport {
                     side = { command, block -> sideChannel(command, block) },
                     appContext = manager?.applicationContext,
                     hostKey = host?.id?.toString(),
+                    routePath = {
+                        if (!routedViaTailscale) "no tailscale" else host?.hostname?.let { TailscaleManager.pathTo(it) }
+                    },
                 )
                 synchronized(tmuxLock) {
                     if (locallyClosed) return@launch

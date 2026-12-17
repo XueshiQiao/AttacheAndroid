@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"net"
 	"strings"
+	"tailscale.com/ipn/ipnstate"
+	"tailscale.com/types/key"
 	"testing"
 )
 
@@ -68,15 +70,37 @@ func TestTheLogKeepsItsLastLines(t *testing.T) {
 	}
 }
 
-func TestAPathIsDirectOrItsRelay(t *testing.T) {
-	cases := map[[2]string]string{
-		{"192.0.2.1:41641", "sin"}: "direct",
-		{"", "sin"}:                "relay sin",
-		{"", ""}:                   "unknown",
+func TestAPathIsDirectPeerRelayOrDERP(t *testing.T) {
+	cases := []struct {
+		cur, relay, relayName, derp, want string
+	}{
+		{"192.0.2.7:41641", "", "", "sin", "direct"},
+		{"", "198.51.100.9:40000:vni:12", "bj-relay", "nue", "peer relay bj-relay"},
+		{"", "198.51.100.9:40000:vni:12", "", "nue", "peer relay"},
+		{"", "", "", "sin", "DERP sin"},
+		{"", "", "", "", "unknown"},
 	}
-	for in, want := range cases {
-		if got := describePath(in[0], in[1]); got != want {
-			t.Errorf("describePath(%q, %q) = %q, want %q", in[0], in[1], got, want)
+	for _, c := range cases {
+		if got := describePath(c.cur, c.relay, c.relayName, c.derp); got != c.want {
+			t.Errorf("describePath(%q, %q, %q, %q) = %q, want %q", c.cur, c.relay, c.relayName, c.derp, got, c.want)
+		}
+	}
+}
+
+func TestARelayIsNamedByItsAddress(t *testing.T) {
+	st := &ipnstate.Status{Peer: map[key.NodePublic]*ipnstate.PeerStatus{
+		key.NewNode().Public(): {HostName: "seoul-relay", Addrs: []string{"203.0.113.5:41641"}},
+		key.NewNode().Public(): {HostName: "bj-relay", Addrs: []string{"198.51.100.9:41641", "[2001:db8::9]:41641"}},
+	}}
+	for in, want := range map[string]string{
+		"198.51.100.9:40000:vni:12": "bj-relay",
+		"[2001:db8::9]:40000:vni:3": "bj-relay",
+		"203.0.113.5:40000:vni:1":   "seoul-relay",
+		"192.0.2.1:40000:vni:1":     "",
+		"garbage":                   "",
+	} {
+		if got := relayName(st, in); got != want {
+			t.Errorf("relayName(%q) = %q, want %q", in, got, want)
 		}
 	}
 }

@@ -38,6 +38,8 @@ data class TailscalePeer(
     val active: Boolean,
     val relay: String,
     val peerRelay: String = "",
+    /** The Peer Relay's own name on the tailnet ("bj-relay"), "" when unknown. */
+    val peerRelayName: String = "",
     val direct: String,
 )
 
@@ -482,6 +484,7 @@ object TailscaleManager {
                                 active = p.optBoolean("active"),
                                 relay = p.optString("relay"),
                                 peerRelay = p.optString("peerRelay"),
+                                peerRelayName = p.optString("peerRelayName"),
                                 direct = p.optString("direct"),
                             )
                         )
@@ -661,16 +664,15 @@ object TailscaleManager {
      * - Direct UDP (`peer.direct`), Peer Relay (`peer.peerRelay`), or DERP (`peer.relay`) when active.
      * - Idle when online with no active tunnel traffic.
      */
-    internal fun formatPeerRoute(peer: TailscalePeer): String {
+    internal fun formatPeerRoute(peer: TailscalePeer, reveal: Boolean = false): String {
         if (!peer.online) {
             return "离线"
         }
         if (peer.direct.isNotBlank()) {
-            return "直连 (${peer.direct})"
+            return "直连 (${Redact.address(peer.direct, reveal)})"
         }
         if (peer.peerRelay.isNotBlank()) {
-            val endpoint = peer.peerRelay.substringBefore(":vni:")
-            return "PeerRelay ($endpoint)"
+            return "Peer Relay (${peerRelayLabel(peer, reveal)})"
         }
         if (peer.active && peer.relay.isNotBlank()) {
             return "DERP (${peer.relay})"
@@ -679,6 +681,32 @@ object TailscaleManager {
             return "在线 · 活跃"
         }
         return "在线 · 空闲"
+    }
+
+    /** The relay by its tailnet name; its public address, masked unless
+     * [reveal], only when the name is not known. */
+    internal fun peerRelayLabel(peer: TailscalePeer, reveal: Boolean = false): String =
+        peer.peerRelayName.ifBlank { Redact.address(peer.peerRelay.substringBefore(":vni:"), reveal) }
+
+    /** How [host] (a name or Tailscale address the app dials) is reached
+     * right now — "direct", "peer relay <name>", "DERP <region>" — for a
+     * timing; null when Tailscale does not know the peer. Never an
+     * address: timings leave the phone. Reads tsnet's status afresh, so
+     * call it off the main thread. */
+    fun pathTo(host: String): String? {
+        if (!TsnetNative.isAvailable) return null
+        val raw = runCatching { TsnetNative.nativeStatusJson() }.getOrNull() ?: return null
+        val wanted = host.trim().trimEnd('.').lowercase()
+        val peer = parseStatusJson(raw).peers.firstOrNull { p ->
+            wanted in p.ips || p.dnsName.lowercase() == wanted || p.hostname.lowercase() == wanted ||
+                p.dnsName.lowercase().substringBefore('.') == wanted
+        } ?: return null
+        return when {
+            peer.direct.isNotBlank() -> "direct"
+            peer.peerRelay.isNotBlank() -> if (peer.peerRelayName.isNotBlank()) "peer relay ${peer.peerRelayName}" else "peer relay"
+            peer.relay.isNotBlank() -> "DERP ${peer.relay}"
+            else -> null
+        }
     }
 
     private fun pushAndroidInterfaces() {

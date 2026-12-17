@@ -96,6 +96,9 @@ object Timing : PostSource {
 
     fun isOpen(key: String): Boolean = synchronized(open) { open.containsKey(key) }
 
+    /** The name of the flow open under [key] ("open host", "reconnect host"), or null. */
+    fun nameOf(key: String): String? = synchronized(open) { open[key]?.name }
+
     fun mark(key: String, step: String) {
         synchronized(open) {
             val f = open[key] ?: return

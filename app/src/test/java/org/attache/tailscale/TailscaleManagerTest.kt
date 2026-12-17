@@ -140,7 +140,10 @@ class TailscaleManagerTest {
         assertEquals(listOf("100.101.102.103"), st.peers[0].ips)
         assertTrue(st.peers[0].online)
         assertEquals("203.0.113.10:40000:vni:123", st.peers[0].peerRelay)
-        assertEquals("PeerRelay (203.0.113.10:40000)", TailscaleManager.formatPeerRoute(st.peers[0]))
+        // No relay name in the status: its address, masked.
+        val route = TailscaleManager.formatPeerRoute(st.peers[0])
+        assertTrue(route, route.startsWith("Peer Relay (") && route.contains("•") && route.endsWith(":40000)"))
+        assertEquals(st.peers[0].peerRelay.substringBefore(":vni:"), TailscaleManager.peerRelayLabel(st.peers[0], reveal = true))
     }
 
     @Test
@@ -154,10 +157,13 @@ class TailscaleManagerTest {
         val activeDerp = offlineWithHomeRelay.copy(online = true, active = true)
         assertEquals("DERP (tok)", TailscaleManager.formatPeerRoute(activeDerp))
 
-        val activePeerRelay = activeDerp.copy(peerRelay = "198.51.100.7:40000:vni:9")
-        assertEquals("PeerRelay (198.51.100.7:40000)", TailscaleManager.formatPeerRoute(activePeerRelay))
+        val activePeerRelay = activeDerp.copy(peerRelay = "198.51.100.9:40000:vni:9")
+        assertEquals("Peer Relay (198.•.•.9:40000)", TailscaleManager.formatPeerRoute(activePeerRelay))
+        assertEquals("Peer Relay (bj-relay)", TailscaleManager.formatPeerRoute(activePeerRelay.copy(peerRelayName = "bj-relay")))
+        assertEquals("Peer Relay (198.51.100.9:40000)", TailscaleManager.formatPeerRoute(activePeerRelay, reveal = true))
 
-        val activeDirect = samplePeers[0]
-        assertEquals("直连 (192.168.1.10:41641)", TailscaleManager.formatPeerRoute(activeDirect))
+        val activeDirect = samplePeers[0].copy(direct = "203.0.113.45:41641")
+        assertEquals("直连 (203.•.•.45:41641)", TailscaleManager.formatPeerRoute(activeDirect))
+        assertEquals("直连 (203.0.113.45:41641)", TailscaleManager.formatPeerRoute(activeDirect, reveal = true))
     }
 }
