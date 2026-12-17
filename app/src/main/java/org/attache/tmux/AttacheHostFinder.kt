@@ -25,9 +25,10 @@ package org.attache.tmux
  * bin folder. Of the copies found, the newest is used.
  */
 internal object AttacheHostFinder {
-    /** The oldest attache-host this app works with: 0.4.3 has the daemon,
-     * devices and the timings the app sends. */
-    const val MIN_VERSION = "0.4.3"
+    /** The oldest attache-host this app works with: 0.5.0 has the daemon
+     * the chat mode goes through, devices, the timings the app sends, and
+     * the SFTP server files go through. */
+    const val MIN_VERSION = "0.5.0"
 
     const val INSTALL = "brew install XueshiQiao/tap/attache"
 

@@ -168,6 +168,15 @@ seek 'answer number 30' 30 >/dev/null || say "note: the conversation's last answ
 sleep 1
 # Send a message (the stand-in has no Claude input box: attache-host refuses
 # it, after the input round trip, which is what is timed).
+# The chat's watches are the daemon's children (one channel for all of
+# them), not each on an SSH channel of its own.
+DAEMON_PID=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["pid"])' "$FAR/.local/state/attache/daemon.lock" 2>/dev/null)
+WATCHES=$(ps -A -o pid=,ppid=,command= | awk -v bin="$FAR/.local/bin/attache-host" '$3 == bin && ($4 == "agents" || $4 == "follow") {print $2}')
+if [ -n "$DAEMON_PID" ] && [ -n "$WATCHES" ] && [ -z "$(printf '%s\n' "$WATCHES" | grep -vx "$DAEMON_PID")" ]; then
+    say "ok   the chat's $(printf '%s\n' "$WATCHES" | wc -l | tr -d ' ') watches run under the daemon"
+else
+    say "FAIL the chat's watches are not all the daemon's (daemon ${DAEMON_PID:-none}, parents: $(printf '%s ' $WATCHES))"; FAILED=$((FAILED + 1))
+fi
 if [ -n "${HOLD_AT_CHAT:-}" ]; then
     # For looking by hand: everything stays up; stop it with the lines printed.
     trap - EXIT
@@ -224,13 +233,14 @@ need "open host" "bridge: connection starting" "ssh: starting" "ssh: crypto poli
     "tmux -C: channel open" "tmux -C: attach started" "tmux -C: first answer" "chat ready (tmux channel)" \
     "attache-host check: channel open" "attache-host check: command started" "attache-host check: first bytes" \
     "attache-host check: command done" "attache-host: version checked" "attache-host setup: channel open" \
-    "attache-host: setup done" "attache-host: ready" "agents: waiting for attache-host" "agents: watch asked for" \
-    "agents: channel open" "agents: command started" "agents: first bytes" "agents: first list" "list drawn"
-need "open chat" "page created" "chat ready (tmux channel)" "pane watch: channel open" "pane watch: first bytes" \
+    "attache-host: setup done" "attache-host: ready" "daemon link: channel open" "daemon link: command started" \
+    "daemon link: ready" "agents: waiting for attache-host" "agents: watch asked for" \
+    "agents: stream opened" "agents: first bytes" "agents: first list" "list drawn"
+need "open chat" "page created" "chat ready (tmux channel)" "pane watch: stream opened" "pane watch: first bytes" \
     "pane: first agent row" "pane: first screen" "conversation: follow asked for" "conversation: first items" "conversation drawn"
-need "send message" "input: run-shell answered" "input: show-buffer answered" "typed into the agent (attache-host input)" "seen in the conversation"
-need "send file" "upload: channel open" "upload: command started" "first bytes confirmed" "upload: all bytes written" "upload: host confirmed"
-need "receive file" "download started" "transfer connection: opening" "transfer connection: signed in" "first bytes (size known)"
+need "send message" "input: stream opened" "input: answered" "typed into the agent (attache-host input)" "seen in the conversation"
+need "send file" "upload: sftp channel open" "upload: sftp ready" "upload: file open" "upload: first bytes confirmed" "upload: all bytes confirmed"
+need "receive file" "download started" "sftp: sftp channel open" "sftp: sftp ready" "sftp: file open" "sftp: first bytes"
 need "open device link"
 
 # --- a copy of the host: random letters in its name, tmux all the same -----

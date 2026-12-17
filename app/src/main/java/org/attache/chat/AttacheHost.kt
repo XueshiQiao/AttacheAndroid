@@ -99,7 +99,17 @@ object AttacheHost {
      * only after the script has finished, reads it as an ordinary reply. Three
      * lines, not one: a line of three commands gets three reply blocks.
      */
-    suspend fun lines(tmux: TmuxControl, args: String): List<String>? = tmux.cli()?.let { linesVia(tmux::query, it, args) }
+    suspend fun lines(tmux: TmuxControl, args: String): List<String>? {
+        val cli = tmux.cli() ?: return null
+        // On the daemon link when it is up: one request, one answer. A
+        // command it would not start (refused, the link gone) is a failure,
+        // as tmux's own error is below; its exit code is not, as below.
+        tmux.viaLink(org.attache.link.HostLink.words(args))?.let { (out, exit) ->
+            if (exit.why != null) return null
+            return String(out, Charsets.UTF_8).lines().filter { it.isNotBlank() }
+        }
+        return linesVia(tmux::query, cli, args)
+    }
 
     /** [lines], given a way to send one tmux command and read its reply. */
     internal suspend fun linesVia(query: suspend (String) -> List<String>, cli: String, args: String): List<String>? {
@@ -129,7 +139,11 @@ object AttacheHost {
     }
 
     /** Runs `attache-host <args>` for its effect only. */
-    suspend fun run(tmux: TmuxControl, args: String): Boolean = tmux.cli()?.let { runVia(tmux::query, it, args) } ?: false
+    suspend fun run(tmux: TmuxControl, args: String): Boolean {
+        val cli = tmux.cli() ?: return false
+        tmux.viaLink(org.attache.link.HostLink.words(args))?.let { (_, exit) -> return exit.why == null }
+        return runVia(tmux::query, cli, args)
+    }
 
     /** [run], given a way to send one tmux command. */
     internal suspend fun runVia(query: suspend (String) -> List<String>, cli: String, args: String): Boolean = try {

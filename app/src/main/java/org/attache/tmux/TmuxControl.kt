@@ -332,6 +332,12 @@ class TmuxControl(
      * Every tmux this class runs in a shell carries it, so a test host
      * never changes the real server. */
     private val tmuxSocket: String? = null,
+    /** An SFTP session running [String] (attache-host's `sftp`) on the
+     * second connection: files go there (SftpTransfer). */
+    private val sftp: (suspend (String) -> SftpChannel?)? = null,
+    /** Runs a command on a channel of this connection: the daemon link
+     * (org.attache.link.HostLink) lives there. */
+    private val hostChannel: org.attache.link.SideChannel? = null,
     /** Runs a command on a second SSH connection to the host: the device
      * link (org.attache.link.DeviceLinks) lives there. */
     private val side: org.attache.link.SideChannel? = null,
@@ -452,6 +458,54 @@ class TmuxControl(
      */
     suspend fun cli(): String? = withTimeoutOrNull(CLI_WAIT_MS) { cliPath.await() }
 
+    /**
+     * The chat mode's one channel: `attache-host connect`, every watch and
+     * question a stream of it (docs/phone-connection.md, step 1). Opened
+     * once attache-host is found, again if it drops; while it is not up the
+     * old ways serve (an exec channel per watch, run-shell per question).
+     */
+    val hostLink = org.attache.link.HostLink()
+
+    /** Whether the link is being opened: a caller waits a moment for it
+     * then, instead of opening a channel of its own. */
+    @Volatile
+    private var hostLinkComing = false
+
+    /** The link if it is up, after waiting while it is being opened. */
+    private suspend fun link(): org.attache.link.HostLink? {
+        if (hostLink.ready.value) return hostLink
+        if (!hostLinkComing) return null
+        return hostLink.takeIf { it.awaitReady(LINK_WAIT_MS) }
+    }
+
+    /** `attache-host <args>` as one question on the link, its output and
+     * exit; null when the link is not up (the caller goes the old way). */
+    suspend fun viaLink(args: List<String>): Pair<ByteArray, org.attache.link.HostLink.Exit>? =
+        link()?.call(args)?.also { org.attache.link.timingStep("answered") }
+
+    private suspend fun keepHostLink(path: String) {
+        val open = hostChannel ?: return
+        val command = "'" + path.replace("'", "'\"'\"'") + "' connect"
+        var wait = 1_000L
+        while (true) {
+            hostLinkComing = true
+            val began = System.currentTimeMillis()
+            var why = "could not open the channel"
+            val opened = part("daemon link") {
+                open(command) { stdout, write, stderr ->
+                    why = hostLink.run(stdout, write)
+                    val err = stderr().trim()
+                    if (err.isNotEmpty()) why += " ($err)"
+                }
+            }
+            hostLinkComing = false
+            Timber.i("daemon link ended after %d ms: %s", System.currentTimeMillis() - began, if (opened) why else "not opened")
+            if (System.currentTimeMillis() - began > 60_000) wait = 1_000L
+            delay(wait)
+            wait = minOf(wait * 2, 30_000L)
+        }
+    }
+
     /** Why [cli] is null on this host, in words for the person: no
      * attache-host, or one too old. */
     @Volatile
@@ -532,6 +586,12 @@ class TmuxControl(
                     if (e is CancellationException) throw e
                     Timber.w(e, "attache-host check failed")
                     null
+                }
+                if (installed != null && hostChannel != null) {
+                    // Marked coming before cli() lets anyone through, so
+                    // the first watches wait for the link, not a channel.
+                    hostLinkComing = true
+                    launch { keepHostLink(installed) }
                 }
                 cliInstalled(installed)
                 val ctx = appContext
@@ -804,16 +864,82 @@ class TmuxControl(
 
     /** Sends any file — a photo, a video, a PDF — to `/tmp` on the host,
      * read a chunk at a time, and answers its path there. */
+    /**
+     * A way to open SFTP sessions for one transfer, and to close them all
+     * after: null when there is no attache-host to run `sftp` with.
+     */
+    private fun sftpSessions(): Pair<suspend () -> RemoteFiles, () -> Unit>? {
+        val open = sftp ?: return null
+        val path = if (cliPath.isCompleted) runCatching { cliPath.getCompleted() }.getOrNull() else null
+        path ?: return null
+        val command = "'" + path.replace("'", "'\"'\"'") + "' sftp"
+        val opened = mutableListOf<SftpChannel>()
+        val next: suspend () -> RemoteFiles = {
+            synchronized(opened) { opened.forEach { it.close("a new session") } }
+            val c = open(command) ?: throw java.io.IOException("no SFTP session")
+            synchronized(opened) { opened += c }
+            c
+        }
+        return next to { synchronized(opened) { opened.forEach { it.close() } } }
+    }
+
+    /**
+     * A file from the phone to `/tmp` on the host; its path there. Over
+     * SFTP on the second connection, carrying on after a dropped session;
+     * the old way (an exec channel on this connection) only when SFTP
+     * could not even start.
+     */
     suspend fun uploadFile(
         source: UploadSource,
         onProgress: (uploadedBytes: Long, totalBytes: Long) -> Unit = { _, _ -> },
-    ): String? = upload(source, onProgress)
+    ): String? {
+        val (open, closeAll) = sftpSessions() ?: return upload(source, onProgress)
+        val rand = "%04x".format(kotlin.random.Random.nextInt(0x10000))
+        val remote = "/tmp/attache-${System.currentTimeMillis()}-$rand-${source.remoteName}"
+        val input = try {
+            source.open()
+        } catch (e: Exception) {
+            null
+        } ?: return null
+        return try {
+            SftpTransfer.upload(open, remote, input, source.size, onProgress)
+            remote
+        } catch (e: TransferFailed) {
+            Timber.w(e, "sftp upload failed after %d bytes", e.done)
+            if (e.done == 0L) upload(source, onProgress) else null
+        } finally {
+            runCatching { input.close() }
+            closeAll()
+        }
+    }
 
+    /**
+     * A file from the host into [output]. Over SFTP on the second
+     * connection, carrying on after a dropped session; the old way (`cat` on
+     * a connection of its own) only when SFTP could not even start, so
+     * nothing is written twice.
+     */
     suspend fun downloadRemoteFile(
         remotePath: String,
         output: java.io.OutputStream,
         onProgress: (downloadedBytes: Long, totalBytes: Long) -> Unit = { _, _ -> },
-    ): Boolean = download(remotePath, output, onProgress)
+    ): Boolean {
+        val trimmed = remotePath.trim()
+        val (open, closeAll) = sftpSessions() ?: return download(remotePath, output, onProgress)
+        // SFTP has no `~`: relative paths are from the server's folder, HOME.
+        val path = if (trimmed.startsWith("~/")) trimmed.removePrefix("~/") else trimmed
+        return kotlinx.coroutines.withContext(org.attache.link.TimingContext("recv:$trimmed", "sftp")) {
+            try {
+                SftpTransfer.download(open, path, output, onProgress)
+                true
+            } catch (e: TransferFailed) {
+                Timber.w(e, "sftp download failed after %d bytes", e.done)
+                if (e.done == 0L) download(remotePath, output, onProgress) else false
+            } finally {
+                closeAll()
+            }
+        }
+    }
 
     fun enqueueDownload(remotePath: String) {
         val trimmed = remotePath.trim()
@@ -1658,8 +1784,31 @@ class TmuxControl(
     /** The chat mode's one-shot shell command on the host; see [exec]. */
     suspend fun run(command: String): String? = exec(command)
 
-    /** The chat mode's way to follow a file on the host; see [stream]. */
-    suspend fun follow(command: String, onChunk: suspend (ByteArray) -> Unit): Boolean = stream(command, onChunk)
+    /**
+     * The chat mode's way to follow a file on the host: an attache-host
+     * command goes as a stream of the daemon link when it is up (a
+     * conversation as bulk, after every short answer), else on an exec
+     * channel of its own ([stream]). False when it could not run, or the
+     * link closed under it: the caller tries again.
+     */
+    suspend fun follow(command: String, onChunk: suspend (ByteArray) -> Unit): Boolean {
+        val args = hostArgs(command)
+        if (args != null) {
+            link()?.let { l ->
+                val exit = l.stream(args, bulk = args.firstOrNull() == "follow", onChunk)
+                if (exit != null) return exit.why == null
+            }
+        }
+        return stream(command, onChunk)
+    }
+
+    /** The words after attache-host's path, when [command] is a command of it. */
+    private fun hostArgs(command: String): List<String>? {
+        val path = if (cliPath.isCompleted) runCatching { cliPath.getCompleted() }.getOrNull() else null
+        path ?: return null
+        val words = org.attache.link.HostLink.words(command)
+        return if (words.firstOrNull() == path) words.drop(1) else null
+    }
 
     /** Throws [TmuxCommandError] when tmux answers `%error`, and
      * [CancellationException] when the channel ends first. */
@@ -1772,6 +1921,9 @@ class TmuxControl(
         private const val MIN_SCROLL_INTERVAL_MS = 8L
 
         /** An upload of a 0.6 MB binary over a relayed 5G link, with room. */
+        /** How long a watch or question waits for the link being opened
+         * before it takes a channel of its own. */
+        private const val LINK_WAIT_MS = 3_000L
         private const val CLI_WAIT_MS = 60_000L
         private const val SCROLL_REFRESH_DEBOUNCE_MS = 180L
         private val SESSION_ID = Regex("^\\$\\d+$")

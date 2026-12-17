@@ -32,8 +32,8 @@ class AttacheHostFinderTest {
 
     @Test
     fun theNewestCopyThatIsNewEnoughIsUsed() {
-        val printed = listOf(have("/h/.local/bin/attache-host", "0.4.3"), have("/opt/homebrew/bin/attache-host", "0.4.10"), "noise").joinToString("\n")
-        assertEquals(AttacheHostFinder.Choice.Found("/opt/homebrew/bin/attache-host", "0.4.10"), AttacheHostFinder.choose(printed))
+        val printed = listOf(have("/h/.local/bin/attache-host", "0.5.0"), have("/opt/homebrew/bin/attache-host", "0.5.10"), "noise").joinToString("\n")
+        assertEquals(AttacheHostFinder.Choice.Found("/opt/homebrew/bin/attache-host", "0.5.10"), AttacheHostFinder.choose(printed))
         assertNull(AttacheHostFinder.advice(AttacheHostFinder.choose(printed)))
     }
 
@@ -66,7 +66,7 @@ class AttacheHostFinderTest {
         try {
             val bin = File(home, ".local/bin").apply { mkdirs() }
             File(bin, "attache-host").apply {
-                writeText("#!/bin/sh\necho '{\"version\":\"0.4.7\",\"protocol\":2}'\n")
+                writeText("#!/bin/sh\necho '{\"version\":\"0.5.7\",\"protocol\":2}'\n")
                 setExecutable(true)
             }
             fun run(binDir: String): String {
@@ -75,7 +75,7 @@ class AttacheHostFinderTest {
                 return p.start().inputStream.readBytes().toString(Charsets.UTF_8)
             }
             val out = run("~/.local/bin")
-            assertTrue(out, out.lines().first().startsWith("HAVE:${home.absolutePath}/.local/bin/attache-host\t{\"version\":\"0.4.7\""))
+            assertTrue(out, out.lines().first().startsWith("HAVE:${home.absolutePath}/.local/bin/attache-host\t{\"version\":\"0.5.7\""))
             val chosen = AttacheHostFinder.choose(out)
             // Homebrew's copy on this machine, if any, may be newer; the
             // scratch one is found either way.

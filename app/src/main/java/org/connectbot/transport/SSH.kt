@@ -37,6 +37,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import org.attache.tailscale.TailscaleManager
@@ -823,6 +824,8 @@ open class SSH : AbsTransport {
                     upload = { source, onProgress -> uploadFile(source, onProgress) },
                     download = { remotePath, output, onProgress -> downloadFile(remotePath, output, onProgress) },
                     tmuxSocket = target.socket,
+                    hostChannel = { command, block -> mainChannel(command, block) },
+                    sftp = { command -> sftpChannel(command) },
                     side = { command, block -> sideChannel(command, block) },
                     appContext = manager?.applicationContext,
                     hostKey = host?.id?.toString(),
@@ -919,7 +922,13 @@ open class SSH : AbsTransport {
      * never prompts, because a download in the background is no reason to ask
      * for a passphrase, and a key marked for confirmation is not used at all.
      */
-    private suspend fun <T> withTransferConnection(block: suspend (SshClient) -> T): T? {
+    /**
+     * Opens and signs in a second connection to this host: the same way the
+     * main one went (its last jump host, or a tsnet forwarder of its own),
+     * only the keys already loaded or the saved password, never asking.
+     * Null when it could not; the forwarder port is freed by whoever holds it.
+     */
+    private suspend fun openTransferClient(): Pair<SshClient, Int>? {
         val currentHost = host ?: return null
         val policy = transferPolicy ?: return null
         if (!authenticated) return null
@@ -949,14 +958,15 @@ open class SSH : AbsTransport {
             this.hostKeyVerifier = TransferHostKeyVerifier(currentHost)
             this.enableCompression = compressionEnabled
             this.ipVersion = if (forwarderPort > 0) IpVersion.IPV4_ONLY else parseIpVersion(currentHost.ipVersion, currentHost.hostname)
-            // The device link lives on this connection for as long as the
-            // main one; a NAT or relay that dropped it silently is found
-            // out by this, not by the next log line minutes later.
+            // The second connection lives as long as the main one; a NAT or
+            // relay that dropped it silently is found out by this, not by
+            // the next file minutes later.
             this.keepAliveIntervalMs = 30_000L
         }
         val transfer = SshClient(config)
         synchronized(transferClients) { transferClients.add(transfer) }
-        return try {
+        var ok = false
+        try {
             if (transfer.connect() !is ConnectResult.Success) {
                 Timber.w("transfer connection to %s failed", currentHost.hostname)
                 return null
@@ -966,15 +976,121 @@ open class SSH : AbsTransport {
                 Timber.w("transfer connection to %s could not sign in: %s", currentHost.hostname, auth)
                 return null
             }
-            block(transfer)
+            ok = true
+            return transfer to forwarderPort
         } catch (e: Exception) {
             currentCoroutineContext().ensureActive()
             Timber.w(e, "transfer connection to %s failed", currentHost.hostname)
+            return null
+        } finally {
+            if (!ok) {
+                synchronized(transferClients) { transferClients.remove(transfer) }
+                withContext(NonCancellable) { runCatching { transfer.disconnect() } }
+                if (forwarderPort > 0) TailscaleManager.closeForwarder(forwarderPort)
+            }
+        }
+    }
+
+    /** [block] on a second connection of its own, closed after. */
+    private suspend fun <T> withTransferConnection(block: suspend (SshClient) -> T): T? {
+        val (transfer, forwarderPort) = openTransferClient() ?: return null
+        return try {
+            block(transfer)
+        } catch (e: Exception) {
+            currentCoroutineContext().ensureActive()
+            Timber.w(e, "transfer connection failed")
             null
         } finally {
             synchronized(transferClients) { transferClients.remove(transfer) }
             withContext(NonCancellable) { runCatching { transfer.disconnect() } }
             if (forwarderPort > 0) TailscaleManager.closeForwarder(forwarderPort)
+        }
+    }
+
+    private val sideLock = kotlinx.coroutines.sync.Mutex()
+
+    @Volatile
+    private var sideClient: SshClient? = null
+
+    /**
+     * The second connection, opened once and kept (docs/phone-connection.md,
+     * "The second connection"): the device link and every file go on
+     * channels of it, so a file no longer opens a connection of its own and
+     * no longer shares the chat's. Opened again when it has dropped; closed
+     * with the main one (its client is among [transferClients], its
+     * forwarder among [tailscaleForwarderPorts]).
+     */
+    private suspend fun side(): SshClient? = sideLock.withLock {
+        sideClient?.takeIf { it.isAuthenticated }?.let { return@withLock it }
+        sideClient?.let { old ->
+            synchronized(transferClients) { transferClients.remove(old) }
+            withContext(NonCancellable) { runCatching { old.disconnect() } }
+        }
+        sideClient = null
+        if (locallyClosed) return@withLock null
+        val (client, forwarderPort) = openTransferClient() ?: return@withLock null
+        if (forwarderPort > 0) synchronized(tailscaleForwarderPorts) { tailscaleForwarderPorts.add(forwarderPort) }
+        org.attache.link.timingStep("second connection opened")
+        sideClient = client
+        client
+    }
+
+    /**
+     * An SFTP session on the second connection: `command` (attache-host's
+     * `sftp`) run on a channel of it, spoken to by our own client
+     * ([org.attache.tmux.SftpChannel]). Null when it could not be had.
+     */
+    private suspend fun sftpChannel(command: String): org.attache.tmux.SftpChannel? {
+        val session = side()?.openSession() ?: return null
+        org.attache.link.timingStep("sftp channel open")
+        return try {
+            if (!session.requestExec(command)) {
+                session.close()
+                return null
+            }
+            // An undrained stderr is a buffer that only grows.
+            val drain = scope.launch { for (ignored in session.stderr) Unit }
+            org.attache.tmux.SftpChannel.start(session.stdout, { bytes -> session.write(bytes) }, onClose = {
+                drain.cancel()
+                session.close()
+            }).also { org.attache.link.timingStep("sftp ready") }
+        } catch (e: Exception) {
+            currentCoroutineContext().ensureActive()
+            Timber.w(e, "sftp did not start")
+            session.close()
+            null
+        }
+    }
+
+    /**
+     * Attaché: runs [command] on a channel of this connection for as long as
+     * [block] runs: the daemon link (org.attache.link.HostLink), the chat
+     * mode's one channel. False when the channel could not be opened.
+     */
+    private suspend fun mainChannel(
+        command: String,
+        block: suspend (ReceiveChannel<ByteArray>, suspend (ByteArray) -> Unit, () -> String) -> Unit,
+    ): Boolean {
+        val session = client?.openSession() ?: return false
+        org.attache.link.timingStep("channel open")
+        return try {
+            if (!session.requestExec(command)) return false
+            org.attache.link.timingStep("command started")
+            val err = StringBuilder()
+            kotlinx.coroutines.coroutineScope {
+                val drain = launch {
+                    for (chunk in session.stderr) synchronized(err) { if (err.length < 4096) err.append(chunk.toString(Charsets.UTF_8)) }
+                }
+                block(session.stdout, { bytes -> session.write(bytes) }, { synchronized(err) { err.toString() } })
+                drain.cancel()
+            }
+            true
+        } catch (e: Exception) {
+            currentCoroutineContext().ensureActive()
+            Timber.w(e, "daemon link channel failed")
+            false
+        } finally {
+            session.close()
         }
     }
 
@@ -987,10 +1103,10 @@ open class SSH : AbsTransport {
     private suspend fun sideChannel(
         command: String,
         block: suspend (ReceiveChannel<ByteArray>, suspend (ByteArray) -> Unit, () -> String) -> Unit,
-    ): Boolean = withTransferConnection { side ->
-        val session = side.openSession() ?: return@withTransferConnection false
-        try {
-            if (!session.requestExec(command)) return@withTransferConnection false
+    ): Boolean {
+        val session = side()?.openSession() ?: return false
+        return try {
+            if (!session.requestExec(command)) return false
             val err = StringBuilder()
             kotlinx.coroutines.coroutineScope {
                 val drain = launch {
@@ -1000,10 +1116,14 @@ open class SSH : AbsTransport {
                 drain.cancel()
             }
             true
+        } catch (e: Exception) {
+            currentCoroutineContext().ensureActive()
+            Timber.w(e, "second connection channel failed")
+            false
         } finally {
             session.close()
         }
-    } ?: false
+    }
 
     /** A transfer connection accepts only a host key already saved for this
      * host, and says nothing either way: the main connection is the one that
