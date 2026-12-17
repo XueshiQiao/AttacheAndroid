@@ -258,7 +258,7 @@ fun AgentChatScreen(
         AttacheFileInboxDialog(
             control = tmux,
             activeDownload = download,
-            onStartDownload = { path -> tmux?.enqueueDownload(path) },
+            onStartDownload = { path -> tmux?.enqueueDownload(path, "files sheet, chat") },
             onCancelDownload = {
                 tmux?.cancelActiveDownload()
                 download = null

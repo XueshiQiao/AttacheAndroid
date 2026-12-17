@@ -379,6 +379,7 @@ class TmuxControl(
     private val downloadQueue = Channel<String>(Channel.UNLIMITED)
     private val activeOrQueuedPaths = java.util.Collections.synchronizedSet(linkedSetOf<String>())
     private val pendingPushTokensByPath = java.util.concurrent.ConcurrentHashMap<String, String>()
+    private val downloadSources = java.util.concurrent.ConcurrentHashMap<String, String>()
 
     @Volatile private var lastHandledPushToken: String =
         appContext?.let { AttacheFileStorage.getLastHandledPushToken(it) }.orEmpty()
@@ -649,6 +650,20 @@ class TmuxControl(
                                 val began = System.nanoTime()
                                 var bytes = 0L
                                 downloadCancelledByPerson = false
+                                val hadIt = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                    java.io.File(AttacheFileStorage.getInboxDirectory(ctx), displayName).exists()
+                                }
+                                org.attache.link.Timing.attr(timing, "already in inbox", hadIt)
+                                val source = downloadSources.remove(remotePath).orEmpty()
+                                if (hadIt && source.startsWith("push")) {
+                                    // Uploaded as a warning: the case asked about on
+                                    // 2026-12-17, a file received once and pushed again.
+                                    Timber.w(
+                                        "A pushed file already in the inbox is being received again (%s; push %s)",
+                                        source,
+                                        pendingPushTokensByPath[remotePath]?.let(::pushTokenLabel) ?: "queue",
+                                    )
+                                }
                                 val received = try {
                                     AttacheFileStorage.receiveRemoteFile(
                                         context = ctx,
@@ -721,6 +736,7 @@ class TmuxControl(
                         currentDownloadPath = null
                     } else {
                         activeOrQueuedPaths.remove(remotePath)
+                        org.attache.link.Timing.end("recv:${remotePath.trim()}", "handed to the terminal screen")
                         _incomingPushFiles.tryEmit(remotePath)
                     }
                 }
@@ -986,13 +1002,30 @@ class TmuxControl(
         }
     }
 
-    fun enqueueDownload(remotePath: String) {
+    /**
+     * [source] says who asked for the file, on its "receive file" timing: a
+     * file received twice could not be told apart from a person tapping
+     * Download again (2026-12-17), and asking the person was no answer.
+     */
+    fun enqueueDownload(remotePath: String, source: String) {
         val trimmed = remotePath.trim()
         if (trimmed.isNotEmpty() && activeOrQueuedPaths.add(trimmed)) {
             // From here: the time a file waits behind others counts too.
             org.attache.link.Timing.start("recv:$trimmed", "receive file")
+            org.attache.link.Timing.attr("recv:$trimmed", "source", source)
+            downloadSources[trimmed] = source
+            pendingPushTokensByPath[trimmed]?.let { token ->
+                org.attache.link.Timing.attr("recv:$trimmed", "push", pushTokenLabel(token))
+            }
             downloadQueue.trySend(trimmed)
         }
+    }
+
+    /** A push token without its path, and how old it is: `<epoch>-<pid>, 95 s old`. */
+    private fun pushTokenLabel(token: String): String {
+        val id = token.substringBefore(':')
+        val epoch = id.substringBefore('-').toLongOrNull() ?: return id
+        return "$id, ${System.currentTimeMillis() / 1000L - epoch} s old"
     }
 
     private fun enqueueAutoPushDownload(remotePath: String, pushToken: String? = null, ask: Boolean = false) {
@@ -1015,17 +1048,27 @@ class TmuxControl(
             pendingPushTokensByPath[trimmed] = pushToken
         }
         if (ask) {
+            val ctx = appContext
+            if (ctx != null) {
+                val label = pushToken?.let(::pushTokenLabel) ?: "queue"
+                scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                    val name = trimmed.substringAfterLast('/')
+                    if (java.io.File(AttacheFileStorage.getInboxDirectory(ctx), name).exists()) {
+                        Timber.w("Offering a pushed file already in the inbox (push %s)", label)
+                    }
+                }
+            }
             _pushOffers.update { offers ->
                 if (offers.any { it.remotePath == trimmed }) offers else offers + PushOffer(trimmed, null)
             }
             return
         }
-        enqueueDownload(trimmed)
+        enqueueDownload(trimmed, if (pushToken.isNullOrEmpty()) "push queue" else "push")
     }
 
     /** Downloads every offered file. */
     fun acceptPushOffers() {
-        _pushOffers.getAndUpdate { emptyList() }.forEach { enqueueDownload(it.remotePath) }
+        _pushOffers.getAndUpdate { emptyList() }.forEach { enqueueDownload(it.remotePath, "push, accepted when offered") }
     }
 
     /** Declines every offered file, for good: the same as cancelling it. */

@@ -211,6 +211,12 @@ head -c 1048576 /dev/urandom > "$RUN/sample.bin"
 h send "$RUN/sample.bin" >/dev/null 2>&1 || say "note: attache-host send failed"
 for _ in $(seq 1 60); do h device timings -n 50 2>/dev/null | grep -q ' receive file — ' && break; sleep 1; done
 sleep 2
+# The same file pushed again: its timing says it was already in the inbox,
+# and a warning goes up, so a file offered twice shows in the logs
+# without asking the person what they tapped.
+h send "$RUN/sample.bin" >/dev/null 2>&1 || say "note: attache-host send failed"
+for _ in $(seq 1 60); do [ "$(h device timings -n 50 2>/dev/null | grep -c ' receive file — ')" -ge 2 ] && break; sleep 1; done
+sleep 2
 # A download the person cancels: the timing says so, not "failed" or
 # "abandoned" (b160 logged a cancel as a failure). 300 MB, so it is still
 # going when the Files sheet's Cancel is tapped.
@@ -260,6 +266,12 @@ for name in "send file" "receive file"; do
     if flow "$name" | grep -q 'path=no tailscale'; then say "ok   $name: says its path"; else
         say "FAIL $name: no path"; FAILED=$((FAILED + 1)); fi
 done
+if flow "receive file" | grep -q 'source=push'; then say "ok   receive file: says who asked for it"; else
+    say "FAIL receive file: no source"; FAILED=$((FAILED + 1)); fi
+if flow "receive file" | grep -q 'already in inbox=true' \
+    && h device logs 2>/dev/null | grep -q 'already in the inbox is being received again'; then
+    say "ok   a file pushed twice is noticed and warned about"; else
+    say "FAIL a file pushed twice went unnoticed"; FAILED=$((FAILED + 1)); fi
 if grep -q ' receive file — .*cancelled by the person' <<<"$TIMINGS"; then say "ok   a cancelled download says the person cancelled it"; else
     say "FAIL the cancelled download is not recorded as cancelled"; FAILED=$((FAILED + 1)); fi
 

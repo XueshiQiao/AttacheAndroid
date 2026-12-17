@@ -1437,7 +1437,7 @@ fun ConsoleScreen(
 
     fun startRemoteFileDownload(remotePath: String) {
         val control = currentTmuxControl ?: return
-        control.enqueueDownload(remotePath)
+        control.enqueueDownload(remotePath, "files sheet, terminal")
     }
 
     LaunchedEffect(currentTmuxControl) {
@@ -1470,7 +1470,7 @@ fun ConsoleScreen(
         }
         launch {
             control.incomingPushFiles.collect { remotePath ->
-                control.enqueueDownload(remotePath)
+                control.enqueueDownload(remotePath, "push, via the terminal screen")
             }
         }
     }
