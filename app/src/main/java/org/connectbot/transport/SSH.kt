@@ -801,7 +801,9 @@ open class SSH : AbsTransport {
             try {
                 channel = client?.openSession() ?: return@launch
                 timingKey?.let { org.attache.link.Timing.mark(it, "tmux -C: channel open") }
-                if (!channel.requestExec(org.attache.tmux.TmuxTrial.controlCommand(target))) {
+                val accepted = channel.requestExec(org.attache.tmux.TmuxTrial.controlCommand(target))
+                timingKey?.let { org.attache.link.Timing.mark(it, "tmux -C: attach started") }
+                if (!accepted) {
                     Timber.w("tmux -C exec rejected")
                     return@launch
                 }
@@ -820,6 +822,7 @@ open class SSH : AbsTransport {
                     stream = { command, onChunk -> streamOnce(command, onChunk) },
                     upload = { source, onProgress -> uploadFile(source, onProgress) },
                     download = { remotePath, output, onProgress -> downloadFile(remotePath, output, onProgress) },
+                    tmuxSocket = target.socket,
                     side = { command, block -> sideChannel(command, block) },
                     appContext = manager?.applicationContext,
                     hostKey = host?.id?.toString(),
@@ -846,10 +849,16 @@ open class SSH : AbsTransport {
     /** Attaché trial: one command on a channel of its own, its stdout. */
     private suspend fun runOnce(command: String): String? {
         val channel = client?.openSession() ?: return null
+        org.attache.link.timingStep("channel open")
         return try {
             if (!channel.requestExec(command)) return null
+            org.attache.link.timingStep("command started")
             val out = java.io.ByteArrayOutputStream()
-            for (chunk in channel.stdout) out.write(chunk)
+            for (chunk in channel.stdout) {
+                if (out.size() == 0) org.attache.link.timingStep("first bytes")
+                out.write(chunk)
+            }
+            org.attache.link.timingStep("command done")
             out.toString(Charsets.UTF_8.name())
         } catch (e: Exception) {
             currentCoroutineContext().ensureActive()
@@ -871,11 +880,18 @@ open class SSH : AbsTransport {
      */
     private suspend fun streamOnce(command: String, onChunk: suspend (ByteArray) -> Unit): Boolean {
         val channel = client?.openSession() ?: return false
+        org.attache.link.timingStep("channel open")
         return try {
             if (!channel.requestExec(command)) return false
+            org.attache.link.timingStep("command started")
             kotlinx.coroutines.coroutineScope {
                 val drain = launch { for (ignored in channel.stderr) Unit }
-                for (chunk in channel.stdout) onChunk(chunk)
+                var first = true
+                for (chunk in channel.stdout) {
+                    if (first) org.attache.link.timingStep("first bytes")
+                    first = false
+                    onChunk(chunk)
+                }
                 drain.cancel()
             }
             true
@@ -1145,6 +1161,7 @@ open class SSH : AbsTransport {
             null
         } ?: return null
         val channel = client?.openSession() ?: return null.also { input.close() }
+        org.attache.link.timingStep("channel open")
         var completed = false
 
         // What the progress bar is measured against: the size the provider
@@ -1152,6 +1169,7 @@ open class SSH : AbsTransport {
         fun report(done: Long) = onProgress(if (total > 0) done.coerceIn(0L, total) else done, total)
         return try {
             if (!channel.requestExec(command)) return null
+            org.attache.link.timingStep("command started")
             report(0L)
             val confirmedBytes = java.util.concurrent.atomic.AtomicLong(0L)
             val doneBytes = CompletableDeferred<Long?>()
@@ -1207,7 +1225,9 @@ open class SSH : AbsTransport {
                     kotlinx.coroutines.yield()
                 }
                 channel.sendEof()
+                org.attache.link.timingStep("all bytes written")
                 val written = withTimeoutOrNull(15_000L) { doneBytes.await() }
+                org.attache.link.timingStep("host confirmed")
                 // An empty file is a file too; a short write is not.
                 if (written == sent && (total < 0 || sent == total)) {
                     onProgress(sent, if (total > 0) total else sent)
@@ -1273,6 +1293,7 @@ open class SSH : AbsTransport {
             }
 
             val openedSession = client?.openSession()
+            timingKey?.let { org.attache.link.Timing.mark(it, "ssh: shell channel open") }
             if (openedSession == null) {
                 bridge?.outputLine(manager?.res?.getString(R.string.terminal_session_failed))
                 onDisconnect(DisconnectReason.IO_ERROR)
@@ -1295,7 +1316,7 @@ open class SSH : AbsTransport {
             }
 
             sessionOpen = true
-            timingKey?.let { org.attache.link.Timing.mark(it, "ssh: shell open") }
+            timingKey?.let { org.attache.link.Timing.mark(it, "ssh: shell ready (pty and shell granted)") }
 
             org.attache.tmux.TmuxTrial.targetFor(currentHost.nickname)?.let { target ->
                 openedSession.write((org.attache.tmux.TmuxTrial.attachCommand(target) + "\r").toByteArray())
@@ -1536,10 +1557,15 @@ open class SSH : AbsTransport {
             return
         }
         transferPolicy = policy
+        timingKey?.let { org.attache.link.Timing.mark(it, "ssh: crypto policy read") }
         val (dialHost, dialPort) = if (transportFactory == null) {
             resolveDialEndpoint(currentHost)
         } else {
             currentHost.hostname to currentHost.port
+        }
+        timingKey?.let {
+            org.attache.link.Timing.mark(it, "ssh: route chosen")
+            org.attache.link.Timing.attr(it, "route", if (routedViaTailscale) "tailscale" else if (transportFactory != null) "jump host" else "direct")
         }
         val config = SshClientConfig {
             // Interactive host-key approval and slow servers must not have a fixed deadline.
@@ -1573,10 +1599,7 @@ open class SSH : AbsTransport {
                 timingKey?.let { org.attache.link.Timing.mark(it, if (attempt == 0) "ssh: dialling" else "ssh: dialling again ($attempt)") }
                 when (val connectResult = client?.connect()) {
                     is ConnectResult.Success -> {
-                        timingKey?.let {
-                            org.attache.link.Timing.mark(it, "ssh: connected (handshake done)")
-                            org.attache.link.Timing.attr(it, "route", if (routedViaTailscale) "tailscale" else "direct")
-                        }
+                        timingKey?.let { org.attache.link.Timing.mark(it, "ssh: connected (handshake done)") }
                         lastConnectionInfo = client?.connectionInfo
                         updateLocalIpAddress(client)
                         connectedSuccessfully = true
@@ -1654,6 +1677,7 @@ open class SSH : AbsTransport {
             repeat(AUTH_TRIES) { attempt ->
                 if (!connected) return
                 val authenticatingClient = client
+                timingKey?.let { org.attache.link.Timing.markOnce(it, "ssh: signing in") }
                 val result = authenticate()
                 authenticatingClient?.let { sshClient -> host?.let { capturePolicyWarnings(sshClient, it) } }
                 currentCoroutineContext().ensureActive()

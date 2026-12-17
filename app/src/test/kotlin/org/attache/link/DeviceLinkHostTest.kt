@@ -33,15 +33,14 @@ import java.io.File
 import java.nio.file.Files
 
 /**
- * DeviceLink against the attache-host this app carries (its assets), run as
+ * DeviceLink against a real attache-host (see [bin]), run as
  * `attache-host connect` with a HOME of its own, the way the second SSH
- * connection runs it on a host. Only on a Mac, which can run the macOS
- * builds the assets hold.
+ * connection runs it on a host. Only on a Mac with one of those builds.
  */
 @RunWith(AndroidJUnit4::class)
 class DeviceLinkHostTest {
-    private val arch = if (System.getProperty("os.arch") == "aarch64") "arm64" else "x86_64"
-    private val bin = File("src/main/assets/attache-host/darwin-$arch/attache-host")
+
+    private val bin = org.attache.chat.RealAttacheHost.file ?: File("/nonexistent")
 
     private fun run(home: File, vararg args: String): Pair<Int, String> {
         val p = ProcessBuilder(bin.absolutePath, *args).redirectErrorStream(true)

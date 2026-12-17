@@ -61,6 +61,14 @@ Do not overwrite unrelated local changes. Keep edits scoped to the requested beh
    - It is built from `tsnet-bridge/` by `scripts/build-tsnet.sh` and never committed (the owner's global gitignore ignores `*.so`). The Gradle task `buildTsnet`, which `preBuild` depends on, runs the script on every build — never judged up to date, the owner's rule (2026-12-10); with Go's build cache it takes 0.5–1.7 s — and fails the build when it cannot: it needs Go and the NDK. Do not remove that dependency or build around it.
    - Why: b138 (2026-12-09) was assembled in a fresh git worktree, which had no copy of the library, and packaging took jniLibs as it was. The APK installed fine and the app could reach no Tailscale address; the network card said "this device's architecture has no libattache_tsnet.so". Before sending any APK, `unzip -l <apk> | grep libattache_tsnet` must list it.
 
+## The app carries no attache-host
+
+The phone works only beside the TUI (XueshiQiao/Attache `AGENTS.md`, "The
+phone works only beside the TUI", the owner's rule of 2026-12-17). The
+APK has no host builds in its assets, and nothing here uploads or installs
+attache-host: on connect the app finds the one the TUI or Homebrew put on
+the host, checks it is new enough, and if not, says to install the TUI.
+
 ## The package is `me.xueshi.attache`
 
 The application id is `me.xueshi.attache` from b148 (the owner, 2026-12-15). Before that every build was `org.connectbot` — the same id as the real ConnectBot — because b36 (2026-11-03) said it moved to `me.xueshi.attache` but only dropped the debug build's `.debug` suffix. The Kotlin packages and `namespace` stay `org.connectbot`; only the id changed.

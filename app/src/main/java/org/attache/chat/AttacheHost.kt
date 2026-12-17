@@ -108,9 +108,10 @@ object AttacheHost {
         val script = "${shell(cli)} $args 2>/dev/null | tmux load-buffer -b $buffer -"
         try {
             query("run-shell " + tmuxQuote(script.replace("#", "##")))
+            org.attache.link.timingStep("run-shell answered")
             return try {
                 // The buffer ends in a newline, which comes back as an empty line.
-                query("show-buffer -b $buffer").filter { it.isNotBlank() }
+                query("show-buffer -b $buffer").filter { it.isNotBlank() }.also { org.attache.link.timingStep("show-buffer answered") }
             } catch (_: TmuxCommandError) {
                 // Nothing printed: tmux makes no buffer of nothing.
                 emptyList()

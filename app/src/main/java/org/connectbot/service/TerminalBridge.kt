@@ -782,6 +782,7 @@ class TerminalBridge {
      * Spawn thread to open connection and start login process.
      */
     fun startConnection() {
+        org.attache.link.Timing.markOnce("host:${host.id}", "bridge: connection starting")
         val newTransport = TransportFactory.getTransport(host.protocol)
         if (newTransport == null) {
             Timber.w("No transport found for ${host.protocol}")

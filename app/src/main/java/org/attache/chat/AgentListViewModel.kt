@@ -152,46 +152,49 @@ class AgentListViewModel @Inject constructor(
      */
     private suspend fun poll(tmux: TmuxControl) {
         while (true) {
+            org.attache.link.Timing.markOnce("host:$hostId", "agents: waiting for attache-host")
             val cli = tmux.cli()
             if (cli == null) {
-                pollError.value = "attache-host could not be installed or run on this host"
+                pollError.value = tmux.hostProblem ?: "attache-host could not be found or run on this host"
             } else {
                 val lines = JsonLines()
                 org.attache.link.Timing.markOnce("host:$hostId", "agents: watch asked for")
                 try {
-                    tmux.follow(AttacheHost.watchCommand(cli)) { chunk ->
-                        for (line in lines.feed(chunk)) {
-                            val event = try {
-                                JSONObject(line)
-                            } catch (_: Exception) {
-                                continue
-                            }
-                            when (event.optString("t")) {
-                                // Tags and names, from attache-host's cards and
-                                // the tag list (XueshiQiao/Attache#51).
-                                "cards" -> {
-                                    tmux.noteCards(AttacheHost.parseCards(event))
+                    kotlinx.coroutines.withContext(org.attache.link.TimingContext("host:$hostId", "agents")) {
+                        tmux.follow(AttacheHost.watchCommand(cli)) { chunk ->
+                            for (line in lines.feed(chunk)) {
+                                val event = try {
+                                    JSONObject(line)
+                                } catch (_: Exception) {
                                     continue
                                 }
+                                when (event.optString("t")) {
+                                    // Tags and names, from attache-host's cards and
+                                    // the tag list (XueshiQiao/Attache#51).
+                                    "cards" -> {
+                                        tmux.noteCards(AttacheHost.parseCards(event))
+                                        continue
+                                    }
 
-                                "tags" -> {
-                                    tmux.noteTagList(event.optJSONArray("tags")?.toString() ?: "")
-                                    continue
+                                    "tags" -> {
+                                        tmux.noteTagList(event.optJSONArray("tags")?.toString() ?: "")
+                                        continue
+                                    }
+
+                                    "agents" -> {}
+
+                                    else -> continue
                                 }
-
-                                "agents" -> {}
-
-                                else -> continue
+                                val found = AttacheHost.agentsEvent(event)
+                                if (!loaded.value) {
+                                    org.attache.link.Timing.markOnce("host:$hostId", "agents: first list")
+                                    org.attache.link.Timing.attr("host:$hostId", "agents", found.size)
+                                }
+                                agents.value = found
+                                AgentDirectory.put(hostId, found)
+                                loaded.value = true
+                                pollError.value = null
                             }
-                            val found = AttacheHost.agentsEvent(event)
-                            if (!loaded.value) {
-                                org.attache.link.Timing.markOnce("host:$hostId", "agents: first list")
-                                org.attache.link.Timing.attr("host:$hostId", "agents", found.size)
-                            }
-                            agents.value = found
-                            AgentDirectory.put(hostId, found)
-                            loaded.value = true
-                            pollError.value = null
                         }
                     }
                 } catch (e: CancellationException) {

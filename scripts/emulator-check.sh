@@ -1,0 +1,254 @@
+#!/bin/bash
+# emulator-check.sh: the chat mode on the test emulator against a throwaway
+# host on this Mac, end to end, and every Timing flow checked for its steps.
+#
+# Nothing real is touched:
+#   - sshd of its own on 127.0.0.1:2299 (the emulator's 10.0.2.2), its own
+#     host key, the emulator's test key only; the far side gets a scratch
+#     HOME, ATTACHE_TMUX_SOCKET (attache-host's tmux carries -L) and TMUX
+#     (a bare `tmux` goes to the test server too)
+#   - tmux -L attache-mobile-test -f /dev/null with two stand-in Claudes
+#     (bash copies named claude, writing session files, with transcripts)
+#   - the app's test host "tmux -L attache-mobile-test probe", already in
+#     the emulator's database (2026-12-15); its known host key is replaced
+#     by this run's
+#   - the real tmux server is read before and after (global PATH, buffers)
+#     and must not have changed
+# At the end the app is stopped first, then the daemon, sshd and the test
+# tmux server (AGENTS.md: nothing that attaches may outlive its server).
+#
+# Usage: scripts/emulator-check.sh   (the emulator running; the APK built)
+set -u
+ADB="$HOME/Library/Android/sdk/platform-tools/adb"
+PKG=me.xueshi.attache
+APK="${APK:-$(cd "$(dirname "$0")/.." && pwd)/app/build/outputs/apk/oss/debug/app-oss-debug.apk}"
+ARCH=$([ "$(uname -m)" = arm64 ] && echo arm64 || echo x86_64)
+HOST_BIN="${HOST_BIN:-$HOME/Code/Attache/host/dist/darwin-$ARCH/attache-host}"
+SOCK=attache-mobile-test
+PORT=2299
+KEY_ID=aaaaaaaa-0000-0000-0000-000000000002
+NICK="tmux -L $SOCK probe"
+TMUX_BIN=$(command -v tmux)
+RUN=$(mktemp -d /tmp/attache-phonecheck.XXXXXX)
+RUN=$(cd "$RUN" && pwd -P)
+FAR="$RUN/home"
+FAILED=0
+
+t() { env HOME="$FAR" "$TMUX_BIN" -u -L "$SOCK" -f /dev/null "$@"; }
+h() { env HOME="$FAR" ATTACHE_TMUX_SOCKET="$SOCK" "$FAR/.local/bin/attache-host" "$@"; }
+db() { "$ADB" shell "run-as $PKG sqlite3 databases/connectbot.db \"$1\""; }
+say() { printf '%s\n' "$*"; }
+die() { say "STOP: $*"; exit 1; }
+
+cleanup() {
+    "$ADB" shell am force-stop "$PKG" 2>/dev/null
+    [ -x "$FAR/.local/bin/attache-host" ] && h daemon stop >/dev/null 2>&1
+    [ -s "$RUN/sshd.pid" ] && kill "$(cat "$RUN/sshd.pid")" 2>/dev/null
+    t kill-server 2>/dev/null
+    # The daemon's watches end on their own a moment after it; one still
+    # ending would write its cards into a folder already gone.
+    sleep 2
+    rm -rf "$RUN"
+}
+trap cleanup EXIT
+
+# --- preflight --------------------------------------------------------------
+[ "$("$ADB" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = 1 ] || die "no emulator booted"
+[ -f "$APK" ] || die "no APK at $APK"
+[ -x "$HOST_BIN" ] || die "no attache-host build at $HOST_BIN (host/build-all.sh)"
+t has-session 2>/dev/null && die "a tmux -L $SOCK server is running already"
+lsof -nP -iTCP:$PORT -sTCP:LISTEN >/dev/null 2>&1 && die "port $PORT is taken"
+REAL_PATH_BEFORE=$("$TMUX_BIN" show-environment -g PATH 2>/dev/null)
+REAL_BUFFERS_BEFORE=$("$TMUX_BIN" list-buffers 2>/dev/null | wc -l | tr -d ' ')
+
+# --- the far side: attache-host as the TUI would have put it, two Claudes ---
+mkdir -p "$FAR/.local/bin" "$RUN/w" "$RUN/bin"
+cp "$HOST_BIN" "$FAR/.local/bin/attache-host"
+cp /bin/bash "$RUN/bin/claude"
+codesign -s - -f "$RUN/bin/claude" 2>/dev/null
+cat > "$RUN/agent.sh" <<'AGENT'
+# $1 the session id, $2 its transcript: what is typed in comes back in the
+# transcript as the person's message, as Claude writes it, so the phone
+# sees what it sent.
+mkdir -p "$HOME/.claude/sessions"
+printf '{"pid":%s,"sessionId":"%s","cwd":"%s","status":"idle","statusUpdatedAt":1}' "$$" "$1" "$(pwd -P)" > "$HOME/.claude/sessions/$$.json"
+trap 'rm -f "$HOME/.claude/sessions/$$.json"; exit 0' HUP TERM
+# Claude's input box, as attache-host recognises it (host/src/screen.rs,
+# input_box): a rule, a line starting with ❯, a rule. Without it the page
+# reads the screen as a panel open and the message box stays shut.
+R=$(printf '%.0s─' $(seq 1 40))
+printf '\n%s\n❯ \n%s\n' "$R" "$R"
+while IFS= read -r line; do
+    line=$(printf '%s' "$line" | sed $'s/\x1b\\[20[01]~//g; s/["\\\\]//g')
+    [ -n "$line" ] && printf '{"type":"user","uuid":"typed-%s","message":{"role":"user","content":"%s"}}\n' "$RANDOM" "$line" >> "$2"
+done
+while :; do sleep 1; done
+AGENT
+FOLDER=$(printf '%s' "$RUN/w" | sed 's/[^A-Za-z0-9]/-/g')
+mkdir -p "$FAR/.claude/projects/$FOLDER"
+for sid in sid-one sid-two; do
+    for i in $(seq 1 30); do
+        printf '{"type":"user","uuid":"u%s","message":{"role":"user","content":"question %s"}}\n' "$i" "$i"
+        printf '{"type":"assistant","uuid":"a%s","message":{"role":"assistant","content":[{"type":"text","text":"answer number %s"}]}}\n' "$i" "$i"
+    done > "$FAR/.claude/projects/$FOLDER/$sid.jsonl"
+done
+T1="$FAR/.claude/projects/$FOLDER/sid-one.jsonl"
+T2="$FAR/.claude/projects/$FOLDER/sid-two.jsonl"
+t new-session -d -s probe -x 120 -y 40 -c "$RUN/w" "$RUN/bin/claude $RUN/agent.sh sid-one $T1" || die "tmux did not start"
+t new-window -t probe: -c "$RUN/w" "$RUN/bin/claude $RUN/agent.sh sid-two $T2"
+for _ in $(seq 1 50); do [ "$(ls "$FAR/.claude/sessions" 2>/dev/null | wc -l)" -ge 2 ] && break; sleep 0.2; done
+AGENTS=$(h agents 2>/dev/null | grep -c '"kind":"claude"')
+[ "$AGENTS" = 2 ] || die "attache-host sees $AGENTS stand-in Claudes, not 2"
+SOCK_PATH=$(t display -p '#{socket_path}')
+[ "$(env TMUX="$SOCK_PATH,0,0" "$TMUX_BIN" display -p '#{socket_path}' 2>/dev/null)" = "$SOCK_PATH" ] \
+    || die "TMUX does not send a bare tmux to the test server"
+
+# --- keys and sshd ----------------------------------------------------------
+"$ADB" shell am force-stop "$PKG"
+db "select private_key from pubkeys where id='$KEY_ID'" | tr -d '\r' > "$RUN/client.key"
+chmod 600 "$RUN/client.key"
+ssh-keygen -y -f "$RUN/client.key" > "$RUN/authorized_keys" 2>/dev/null || die "the emulator's test key could not be read"
+ssh-keygen -q -t ed25519 -N '' -f "$RUN/hostkey"
+HOSTKEY_HEX=$(cut -d' ' -f2 "$RUN/hostkey.pub" | base64 -d | xxd -p | tr -d '\n')
+db "update known_hosts set host_key=X'$HOSTKEY_HEX' where port=$PORT"
+cat > "$RUN/sshd_config" <<CFG
+ListenAddress 127.0.0.1
+Port $PORT
+HostKey $RUN/hostkey
+AuthorizedKeysFile $RUN/authorized_keys
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+UsePAM no
+StrictModes no
+PidFile $RUN/sshd.pid
+SetEnv HOME=$FAR ATTACHE_TMUX_SOCKET=$SOCK TMUX=$SOCK_PATH,0,0
+CFG
+/usr/sbin/sshd -f "$RUN/sshd_config" -E "$RUN/sshd.log" || die "sshd did not start"
+for _ in $(seq 1 20); do [ -s "$RUN/sshd.pid" ] && break; sleep 0.2; done
+
+# --- the app ----------------------------------------------------------------
+"$ADB" install -r "$APK" >/dev/null || die "the APK did not install"
+"$ADB" shell pm clear-cache "$PKG" >/dev/null 2>&1
+
+# The screen's nodes as "x y|text|desc|class" lines.
+cat > "$RUN/nodes.py" <<'PY'
+import html, re, sys
+for m in re.finditer(r"<node [^>]*>", sys.stdin.read()):
+    a = dict(re.findall(r'([\w-]+)="([^"]*)"', m.group(0)))
+    b = [int(v) for v in re.findall(r"\d+", a.get("bounds", ""))]
+    if len(b) == 4:
+        x, y = (b[0] + b[2]) // 2, (b[1] + b[3]) // 2
+        print("%d %d|%s|%s|%s" % (x, y, html.unescape(a.get("text", "")), html.unescape(a.get("content-desc", "")), a.get("class", "")))
+PY
+ui() {
+    "$ADB" shell uiautomator dump /sdcard/attache-ui.xml >/dev/null 2>&1
+    "$ADB" exec-out cat /sdcard/attache-ui.xml | python3 "$RUN/nodes.py"
+}
+# Waits for a node whose text or description matches the pattern; prints x y.
+seek() {
+    local pattern=$1 secs=${2:-20} end=$((SECONDS + ${2:-20}))
+    while [ $SECONDS -lt $end ]; do
+        local hit; hit=$(ui | grep -E -- "$pattern" | head -1)
+        [ -n "$hit" ] && { printf '%s\n' "${hit%%|*}"; return 0; }
+        sleep 0.5
+    done
+    return 1
+}
+tap() { local at; at=$(seek "$1" "${2:-20}") || return 1; "$ADB" shell input tap $at; }
+
+"$ADB" shell am start -n "$PKG/org.connectbot.ui.MainActivity" >/dev/null
+tap "\|$NICK\|" 30 || die "the test host is not in the host list"
+# First time for this host: the mode chooser.
+if at=$(seek '\|Chat\|' 3); then "$ADB" shell input tap $at; fi
+seek '\|2 agents\|' 60 >/dev/null || { ui | cut -d'|' -f2 | grep -v '^$' | head -20; die "the list did not show the 2 stand-in agents"; }
+sleep 1
+# Open the first agent's chat page.
+tap '\|claude · ' 10 || tap 'claude' 10 || die "no agent row to open"
+seek 'answer number 30' 30 >/dev/null || say "note: the conversation's last answer was not seen on screen"
+sleep 1
+# Send a message (the stand-in has no Claude input box: attache-host refuses
+# it, after the input round trip, which is what is timed).
+if [ -n "${HOLD_AT_CHAT:-}" ]; then
+    # For looking by hand: everything stays up; stop it with the lines printed.
+    trap - EXIT
+    say "held at the chat page; afterwards: adb shell am force-stop $PKG; HOME=$FAR $FAR/.local/bin/attache-host daemon stop; kill \$(cat $RUN/sshd.pid); tmux -L $SOCK -f /dev/null kill-server; rm -rf $RUN"
+    exit 0
+fi
+if [ -n "${DEBUG_UI:-}" ]; then say "--- chat page:"; ui | cut -d'|' -f2-4 | grep -v '^||' | head -40; fi
+tap 'EditText' 10 || say "note: no message box"
+if [ -n "${DEBUG_UI:-}" ]; then say "--- after tapping the box:"; ui | cut -d'|' -f2-4 | grep -v '^||' | head -20; fi
+"$ADB" shell input text 'timing%scheck'
+sleep 0.5
+if [ -n "${DEBUG_UI:-}" ]; then say "--- typed:"; ui | grep -E 'EditText|timing' | cut -d'|' -f2-4; fi
+# The keyboard slides the box up as it opens: the button is looked for
+# once it has stopped moving.
+sleep 1.5
+tap '\|Send\|' 5 || { say "note: no Send button; the page shows:"; ui | grep -E 'EditText|Button|Send|\|[A-Z]' | cut -d'|' -f2-4 | head -15; }
+for _ in $(seq 1 25); do h device timings -n 50 2>/dev/null | grep -q ' send message — ' && break; sleep 1; done
+if [ -n "${DEBUG_UI:-}" ]; then say "--- after Send:"; ui | cut -d'|' -f2-4 | grep -v '^||' | tail -25; fi
+# A file from the phone: put one in Downloads, pick it with the File chip.
+head -c 524288 /dev/urandom > "$RUN/upload.bin"
+"$ADB" push "$RUN/upload.bin" /sdcard/Download/attache-upload.bin >/dev/null
+"$ADB" shell am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d file:///sdcard/Download/attache-upload.bin >/dev/null 2>&1
+if tap '\|File\|' 10; then
+    tap 'attache-upload.bin' 15 || { tap '\|Downloads\|' 5 || tap 'Show roots' 5 && tap '\|Downloads\|' 5; tap 'attache-upload.bin' 15; } \
+        || { say "note: the picker did not show the file:"; ui | cut -d'|' -f2-3 | grep -v '^|$' | head -15; }
+    for _ in $(seq 1 30); do h device timings -n 50 2>/dev/null | grep -q ' send file — ' && break; sleep 1; done
+else
+    say "note: no File chip"
+fi
+# A file from the computer.
+head -c 1048576 /dev/urandom > "$RUN/sample.bin"
+h send "$RUN/sample.bin" >/dev/null 2>&1 || say "note: attache-host send failed"
+for _ in $(seq 1 60); do h device timings -n 50 2>/dev/null | grep -q ' receive file — ' && break; sleep 1; done
+sleep 2
+
+if [ -n "${DEBUG_UI:-}" ]; then say "--- the app's log:"; h device call logs --args '{"n":400}' 2>&1 | grep -iE 'timing|send|input|refus|error' | tail -30; fi
+
+# --- the timings --------------------------------------------------------------
+TIMINGS=$(h device timings -n 50 2>/dev/null)
+say "$TIMINGS"
+say ""
+flow() { awk -v name="$1" '/^[0-9][0-9]-[0-9][0-9] / { on = index($0, " " name " — ") > 0 } on' <<<"$TIMINGS"; }
+need() {
+    local name=$1; shift
+    local text; text=$(flow "$name")
+    [ -n "$text" ] || { say "FAIL $name: no such flow"; FAILED=$((FAILED + 1)); return; }
+    local missing=()
+    for step in "$@"; do grep -qF -- "  $step" <<<"$text" || missing+=("$step"); done
+    if [ ${#missing[@]} -eq 0 ]; then say "ok   $name: all ${#@} steps"; else
+        say "FAIL $name: missing ${missing[*]}"; FAILED=$((FAILED + 1)); fi
+}
+need "open host" "bridge: connection starting" "ssh: starting" "ssh: crypto policy read" "ssh: route chosen" "ssh: dialling" \
+    "ssh: connected (handshake done)" "ssh: signing in" "ssh: signed in" "ssh: shell channel open" "ssh: shell ready" \
+    "tmux -C: channel open" "tmux -C: attach started" "tmux -C: first answer" "chat ready (tmux channel)" \
+    "attache-host check: channel open" "attache-host check: command started" "attache-host check: first bytes" \
+    "attache-host check: command done" "attache-host: version checked" "attache-host setup: channel open" \
+    "attache-host: setup done" "attache-host: ready" "agents: waiting for attache-host" "agents: watch asked for" \
+    "agents: channel open" "agents: command started" "agents: first bytes" "agents: first list" "list drawn"
+need "open chat" "page created" "chat ready (tmux channel)" "pane watch: channel open" "pane watch: first bytes" \
+    "pane: first agent row" "pane: first screen" "conversation: follow asked for" "conversation: first items" "conversation drawn"
+need "send message" "input: run-shell answered" "input: show-buffer answered" "typed into the agent (attache-host input)" "seen in the conversation"
+need "send file" "upload: channel open" "upload: command started" "first bytes confirmed" "upload: all bytes written" "upload: host confirmed"
+need "receive file" "download started" "transfer connection: opening" "transfer connection: signed in" "first bytes (size known)"
+need "open device link"
+
+# --- a computer without attache-host: the list says what to install ---------
+"$ADB" shell am force-stop "$PKG"
+h daemon stop >/dev/null 2>&1
+mv "$FAR/.local/bin/attache-host" "$RUN/attache-host.away"
+"$ADB" shell am start -n "$PKG/org.connectbot.ui.MainActivity" >/dev/null
+tap "\|$NICK\|" 30 >/dev/null
+if seek 'attache-host is not on this computer' 40 >/dev/null; then say "ok   without attache-host the list says to install the TUI"; else
+    say "FAIL without attache-host the list did not say so; it shows:"; ui | cut -d'|' -f2 | grep -v '^$' | head -10; FAILED=$((FAILED + 1)); fi
+"$ADB" shell am force-stop "$PKG"
+mv "$RUN/attache-host.away" "$FAR/.local/bin/attache-host"
+
+# --- the real tmux server is as it was ---------------------------------------
+[ "$("$TMUX_BIN" show-environment -g PATH 2>/dev/null)" = "$REAL_PATH_BEFORE" ] && say "ok   the real tmux server's PATH is unchanged" \
+    || { say "FAIL the real tmux server's PATH changed"; FAILED=$((FAILED + 1)); }
+[ "$("$TMUX_BIN" list-buffers 2>/dev/null | wc -l | tr -d ' ')" = "$REAL_BUFFERS_BEFORE" ] && say "ok   no buffer left on the real tmux server" \
+    || { say "FAIL the real tmux server's buffers changed"; FAILED=$((FAILED + 1)); }
+
+[ $FAILED -eq 0 ] && say "all passed" || say "$FAILED failed"
+exit $FAILED

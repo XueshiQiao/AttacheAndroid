@@ -31,7 +31,7 @@ import org.junit.runner.RunWith
 import java.io.File
 
 /**
- * The real attache-host this app carries, reached the way the chat mode
+ * A real attache-host ([RealAttacheHost]), reached the way the chat mode
  * reaches it: `run-shell` on a tmux control client, the output handed back
  * through a buffer. Reading `run-shell`'s own reply passed every other test
  * and returned nothing on the phone from b58 to b60; this is the test that
@@ -44,12 +44,7 @@ import java.io.File
 class AttacheHostTmuxTest {
     private val socket = "attache-host-phone-check-${ProcessHandle.current().pid()}"
     private val tmux = listOf("/opt/homebrew/bin/tmux", "/usr/local/bin/tmux", "/usr/bin/tmux").firstOrNull { File(it).canExecute() }
-    private val cli = File(
-        "src/main/assets/attache-host/" + when (System.getProperty("os.arch")) {
-            "aarch64" -> "darwin-arm64"
-            else -> "darwin-x86_64"
-        } + "/attache-host",
-    ).absoluteFile
+    private val cli = RealAttacheHost.file ?: File("/nonexistent")
     private val home = kotlin.io.path.createTempDirectory("attache-host-home").toFile()
     private var client: Process? = null
     private var socketPath: String? = null
@@ -57,7 +52,7 @@ class AttacheHostTmuxTest {
     @Before
     fun start() {
         assumeTrue("tmux is not installed", tmux != null)
-        assumeTrue("a macOS build is checked here", System.getProperty("os.name").startsWith("Mac") && cli.isFile)
+        assumeTrue("a macOS build is checked here", System.getProperty("os.name").startsWith("Mac") && cli.canExecute())
         cli.setExecutable(true)
         val env = mapOf("PATH" to "${File(tmux!!).parent}:/usr/bin:/bin", "HOME" to home.absolutePath)
         run(env, tmux, "-L", socket, "-f", "/dev/null", "new-session", "-d", "-s", "probe", "-x", "200", "-y", "50", "sleep 300")

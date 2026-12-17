@@ -168,6 +168,24 @@ object Timing : PostSource {
 }
 
 /**
+ * Says, for the code under it, which flow and which part of it a step
+ * belongs to: `withContext(TimingContext("host:<id>", "agents")) { … }`.
+ * What lies under it — an SSH channel opened, a command started, its first
+ * bytes, everything written — is marked as "<part>: channel open" and so
+ * on, once each (see [step]), so the steps every path shares are timed
+ * without each caller marking them.
+ */
+class TimingContext(val flow: String, val part: String) :
+    kotlin.coroutines.AbstractCoroutineContextElement(TimingContext) {
+    companion object Key : kotlin.coroutines.CoroutineContext.Key<TimingContext>
+}
+
+/** Marks "<part>: [what]" in the flow the running coroutine is timing, if any. */
+suspend fun timingStep(what: String) {
+    kotlinx.coroutines.currentCoroutineContext()[TimingContext]?.let { Timing.markOnce(it.flow, "${it.part}: $what") }
+}
+
+/**
  * Whether this phone sends diagnostics (timings, warnings, errors) to the
  * computers it is connected to. On unless switched off in Settings; off,
  * nothing is posted and a host's calls are answered that it is off.

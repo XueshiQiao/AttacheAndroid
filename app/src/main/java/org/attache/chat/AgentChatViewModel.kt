@@ -305,9 +305,13 @@ class AgentChatViewModel @Inject constructor(
         // The lines go as they were written: attache-host pastes them, and a
         // pasted newline is a new line in the agent's box, not a send.
         val words = text.replace("\r\n", "\n").trim()
-        val tmux = control ?: return
+        // Every Send is timed, a refused one too: the reason is the outcome.
+        val timing = sendTimingKey(nextPendingId)
+        org.attache.link.Timing.start(timing, "send message")
+        val tmux = control ?: return org.attache.link.Timing.fail(timing, "not connected")
         val state = _uiState.value
         if (state.images.any { it.remotePath == null }) {
+            org.attache.link.Timing.fail(timing, "attachments still uploading")
             _uiState.update { it.copy(notice = "Wait for the attachments to finish uploading") }
             return
         }
@@ -315,8 +319,9 @@ class AgentChatViewModel @Inject constructor(
         // image from a path in the prompt, and any other file by its path.
         val paths = state.images.mapNotNull { it.remotePath }
         val body = (paths + listOfNotNull(words.ifEmpty { null })).joinToString(" ")
-        if (body.isEmpty()) return
+        if (body.isEmpty()) return org.attache.link.Timing.fail(timing, "nothing to send")
         if (state.agent?.phase == AgentPhase.NEEDS_YOU) {
+            org.attache.link.Timing.fail(timing, "the agent is asking a question")
             _uiState.update { it.copy(notice = "Answer the question first") }
             return
         }
@@ -329,8 +334,6 @@ class AgentChatViewModel @Inject constructor(
             anchorKey = state.items.lastOrNull()?.key,
         )
         _uiState.update { it.copy(pending = it.pending + pending, images = emptyList()) }
-        val timing = sendTimingKey(pending.id)
-        org.attache.link.Timing.start(timing, "send message")
         org.attache.link.Timing.attr(timing, "chars", body.length)
         viewModelScope.launch {
             try {
@@ -340,7 +343,9 @@ class AgentChatViewModel @Inject constructor(
                 // tablet at the same moment cannot interleave, and only into
                 // Claude's own input box: pasted into a picker, its Enter
                 // would choose something.
-                val result = AttacheHost.send(tmux, paneId, body)
+                val result = kotlinx.coroutines.withContext(org.attache.link.TimingContext(timing, "input")) {
+                    AttacheHost.send(tmux, paneId, body)
+                }
                 org.attache.link.Timing.mark(timing, "typed into the agent (attache-host input)")
                 if (!result.sent) {
                     org.attache.link.Timing.fail(timing, "refused: ${result.why}")
@@ -409,11 +414,13 @@ class AgentChatViewModel @Inject constructor(
                 val began = System.nanoTime()
                 var sent = 0L
                 val path = try {
-                    tmux.uploadFile(picked.source(app.contentResolver)) { done, total ->
-                        if (sent == 0L && done > 0) org.attache.link.Timing.mark(timing, "first bytes confirmed")
-                        sent = done
-                        val fraction = if (total > 0) (done.toFloat() / total).coerceIn(0.02f, 0.99f) else 0.5f
-                        _uiState.update { s -> s.copy(images = s.images.map { if (it.id == id) it.copy(progressFraction = fraction) else it }) }
+                    kotlinx.coroutines.withContext(org.attache.link.TimingContext(timing, "upload")) {
+                        tmux.uploadFile(picked.source(app.contentResolver)) { done, total ->
+                            if (sent == 0L && done > 0) org.attache.link.Timing.mark(timing, "first bytes confirmed")
+                            sent = done
+                            val fraction = if (total > 0) (done.toFloat() / total).coerceIn(0.02f, 0.99f) else 0.5f
+                            _uiState.update { s -> s.copy(images = s.images.map { if (it.id == id) it.copy(progressFraction = fraction) else it }) }
+                        }
                     }
                 } catch (e: Exception) {
                     if (e is CancellationException) throw e
@@ -590,28 +597,30 @@ class AgentChatViewModel @Inject constructor(
         launch { mirrorLoop(tmux) }
         val cli = tmux.cli()
         if (cli == null) {
-            _uiState.update { it.copy(transcript = TranscriptStatus.MISSING) }
+            _uiState.update { it.copy(transcript = TranscriptStatus.MISSING, notice = tmux.hostProblem) }
             return@coroutineScope
         }
         while (true) {
             val lines = JsonLines()
             try {
-                tmux.follow(AttacheHost.watchCommand(cli, paneId)) { chunk ->
-                    for (line in lines.feed(chunk)) {
-                        val event = try {
-                            JSONObject(line)
-                        } catch (_: Exception) {
-                            continue
-                        }
-                        when (event.optString("t")) {
-                            "agents" -> {
-                                org.attache.link.Timing.markOnce(timingKey, "pane: first agent row")
-                                onAgent(tmux, AttacheHost.agentsEvent(event).firstOrNull())
+                kotlinx.coroutines.withContext(org.attache.link.TimingContext(timingKey, "pane watch")) {
+                    tmux.follow(AttacheHost.watchCommand(cli, paneId)) { chunk ->
+                        for (line in lines.feed(chunk)) {
+                            val event = try {
+                                JSONObject(line)
+                            } catch (_: Exception) {
+                                continue
                             }
+                            when (event.optString("t")) {
+                                "agents" -> {
+                                    org.attache.link.Timing.markOnce(timingKey, "pane: first agent row")
+                                    onAgent(tmux, AttacheHost.agentsEvent(event).firstOrNull())
+                                }
 
-                            "screen" -> {
-                                org.attache.link.Timing.markOnce(timingKey, "pane: first screen")
-                                onScreen(AttacheHost.screen(event))
+                                "screen" -> {
+                                    org.attache.link.Timing.markOnce(timingKey, "pane: first screen")
+                                    onScreen(AttacheHost.screen(event))
+                                }
                             }
                         }
                     }

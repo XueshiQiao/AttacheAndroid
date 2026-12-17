@@ -300,6 +300,11 @@ class TmuxControl(
     private val upload: suspend (UploadSource, (Long, Long) -> Unit) -> String? = { _, _ -> null },
     /** Streams a remote file into the given OutputStream with byte progress. */
     private val download: suspend (String, java.io.OutputStream, (Long, Long) -> Unit) -> Boolean = { _, _, _ -> false },
+    /** The `-L` socket of a test host's isolated tmux server (a nickname
+     * `tmux -L <socket> <session>`), or null for the person's own server.
+     * Every tmux this class runs in a shell carries it, so a test host
+     * never changes the real server. */
+    private val tmuxSocket: String? = null,
     /** Runs a command on a second SSH connection to the host: the device
      * link (org.attache.link.DeviceLinks) lives there. */
     private val side: org.attache.link.SideChannel? = null,
@@ -415,16 +420,29 @@ class TmuxControl(
 
     /**
      * The path of attache-host on the host, the program the chat mode reads
-     * agents through, waiting for the install that runs on connect; null when
-     * it could not be installed (no build for the host, or the upload failed).
+     * agents through, waiting for the check that runs on connect; null when
+     * there is none that will do ([hostProblem] says which).
      */
     suspend fun cli(): String? = withTimeoutOrNull(CLI_WAIT_MS) { cliPath.await() }
+
+    /** Why [cli] is null on this host, in words for the person: no
+     * attache-host, or one too old. */
+    @Volatile
+    var hostProblem: String? = null
+        private set
 
     /** Says where attache-host is, once: the install on connect does, and a
      * test standing in for it. */
     internal fun cliInstalled(path: String?) {
         timing { org.attache.link.Timing.mark(it, if (path != null) "attache-host: ready" else "attache-host: not available") }
         cliPath.complete(path)
+    }
+
+    /** Runs [block] as the part [name] of this host's open Timing flow:
+     * the channels it opens and the commands it runs are marked under it. */
+    private suspend fun <T> part(name: String, block: suspend () -> T): T {
+        val key = hostKey ?: return block()
+        return kotlinx.coroutines.withContext(org.attache.link.TimingContext("host:$key", name)) { block() }
     }
 
     /** The Timing flow of this host's connection, if one is open. */
@@ -482,10 +500,10 @@ class TmuxControl(
                 val binDir = appContext?.let { AttacheFileStorage.getRemoteBinDir(it) } ?: "~/.local/bin"
                 val autoSyncRules = appContext?.let { AttacheFileStorage.isAutoSyncAgentRulesEnabled(it) } ?: true
                 val installed = try {
-                    installAttacheHost(binDir)
+                    findAttacheHost(binDir)
                 } catch (e: Exception) {
                     if (e is CancellationException) throw e
-                    Timber.w(e, "attache-host install failed")
+                    Timber.w(e, "attache-host check failed")
                     null
                 }
                 cliInstalled(installed)
@@ -508,7 +526,8 @@ class TmuxControl(
                                 val displayName = remotePath.trim().substringAfterLast('/').ifBlank { "file" }
                                 _activeDownload.value = FileDownloadProgress(displayName, 0L, 0L)
                                 val timing = "recv:${remotePath.trim()}"
-                                org.attache.link.Timing.start(timing, "receive file")
+                                org.attache.link.Timing.ensure(timing, "receive file")
+                                org.attache.link.Timing.mark(timing, "download started")
                                 val began = System.nanoTime()
                                 var bytes = 0L
                                 val received = AttacheFileStorage.receiveRemoteFile(
@@ -772,6 +791,8 @@ class TmuxControl(
     fun enqueueDownload(remotePath: String) {
         val trimmed = remotePath.trim()
         if (trimmed.isNotEmpty() && activeOrQueuedPaths.add(trimmed)) {
+            // From here: the time a file waits behind others counts too.
+            org.attache.link.Timing.start("recv:$trimmed", "receive file")
             downloadQueue.trySend(trimmed)
         }
     }
@@ -1000,54 +1021,31 @@ class TmuxControl(
     }
 
     /**
-     * Installs attache-host into [remoteBinDir] when the host has none, or an
-     * older one than this app carries (never a newer one: the desktop app or
-     * another phone may have put that there), and puts it into the agents'
-     * configs (`attache-host setup`). Returns its absolute path.
-     *
-     * The binary goes up as a file in /tmp and is moved into place by rename,
-     * so an agent running it (its status line does, every few seconds) never
-     * finds half a binary.
+     * Finds the attache-host the TUI or Homebrew put on the host and runs
+     * its `setup` (Claude's status line; the privacy guard, where it is on,
+     * follows the build). Null, with [hostProblem] saying why, when there
+     * is none or it is older than the app needs: the phone installs nothing
+     * (XueshiQiao/Attache AGENTS.md, "The phone works only beside the TUI").
      */
-    private suspend fun installAttacheHost(remoteBinDir: String): String? {
-        val context = appContext ?: return null
-        val bundled = AttacheHostBundle.version(context) ?: return null
-        val d = "$"
-        val quotedBinDir = "'" + remoteBinDir.trim().ifBlank { "~/.local/bin" }.replace("'", "'\"'\"'") + "'"
-        val resolve = "RAW_BIN=$quotedBinDir; case \"${d}RAW_BIN\" in \"~\"*) BIN_DIR=\"${d}HOME$d{RAW_BIN#\\~}\" ;; *) BIN_DIR=\"${d}RAW_BIN\" ;; esac; "
-        val probe = exec(
-            resolve + "printf 'BIN:%s\\n' \"${d}BIN_DIR\"; printf 'OS:%s\\n' \"$d(uname -s)\"; printf 'ARCH:%s\\n' \"$d(uname -m)\"; " +
-                "printf 'HAVE:%s\\n' \"$d(\"${d}BIN_DIR/attache-host\" version 2>/dev/null)\"",
-        ) ?: return null
-        timing { org.attache.link.Timing.mark(it, "attache-host: version checked") }
-        fun field(name: String) = probe.lineSequence().firstOrNull { it.startsWith("$name:") }?.substringAfter(':')?.trim().orEmpty()
-        val binDir = field("BIN").takeIf { it.startsWith("/") } ?: return null
-        val path = "$binDir/attache-host"
-        val installed = try {
-            org.json.JSONObject(field("HAVE")).optString("version").ifEmpty { null }
-        } catch (_: Exception) {
-            null
+    private suspend fun findAttacheHost(remoteBinDir: String): String? {
+        val printed = part("attache-host check") { exec(AttacheHostFinder.probe(remoteBinDir)) } ?: run {
+            hostProblem = "The host did not answer the check for attache-host."
+            return null
         }
-        if (installed == null || AttacheHostBundle.older(installed, bundled)) {
-            val build = AttacheHostBundle.buildFor(field("OS"), field("ARCH")) ?: return null
-            val bytes = AttacheHostBundle.binary(context, build) ?: return null
-            val uploaded = upload(UploadSource("attache-host.bin", bytes.size.toLong()) { bytes.inputStream() }) { _, _ -> } ?: return null
-            val q = { p: String -> "'" + p.replace("'", "'\"'\"'") + "'" }
-            val moved = exec(
-                "mkdir -p ${q(binDir)} && mv -f ${q(uploaded)} ${q("$path.new")} && chmod 755 ${q("$path.new")} && " +
-                    "mv -f ${q("$path.new")} ${q(path)} && ${q(path)} version",
-            )
-            if (moved?.contains("\"protocol\"") != true) return null
-            timing {
-                org.attache.link.Timing.mark(it, "attache-host: new build uploaded")
-                org.attache.link.Timing.attr(it, "attache_host_uploaded", "${installed ?: "none"} -> $bundled, ${bytes.size} bytes")
-            }
-            Timber.i("attache-host %s installed at %s (was %s)", bundled, path, installed ?: "none")
+        val choice = AttacheHostFinder.choose(printed)
+        timing {
+            org.attache.link.Timing.mark(it, "attache-host: version checked")
+            org.attache.link.Timing.attr(it, "attache_host", choice.toString())
         }
-        val setup = exec("'" + path.replace("'", "'\"'\"'") + "' setup")
+        hostProblem = AttacheHostFinder.advice(choice)
+        val found = choice as? AttacheHostFinder.Choice.Found ?: run {
+            Timber.w("attache-host on this host will not do: %s", choice)
+            return null
+        }
+        val setup = part("attache-host setup") { exec("'" + found.path.replace("'", "'\"'\"'") + "' setup") }
         timing { org.attache.link.Timing.mark(it, "attache-host: setup done") }
-        Timber.i("attache-host setup: %s", setup?.trim())
-        return path
+        Timber.i("attache-host %s at %s; setup: %s", found.version, found.path, setup?.trim())
+        return found.path
     }
 
     /**
@@ -1081,7 +1079,7 @@ class TmuxControl(
             if [ -f "${d}OLD" ] && grep -q "Attaché mobile inbox" "${d}OLD" 2>/dev/null; then rm -f "${d}OLD"; fi
             if [ -L /tmp/attache-send ]; then rm -f /tmp/attache-send; fi
             export PATH=/opt/homebrew/bin:/usr/local/bin:${d}PATH
-            tmux set-environment -g PATH "${d}BIN_DIR:/opt/homebrew/bin:/usr/local/bin:${d}PATH" 2>/dev/null || true
+            tmux ${tmuxSocket?.let { "-L $it " } ?: ""}set-environment -g PATH "${d}BIN_DIR:/opt/homebrew/bin:/usr/local/bin:${d}PATH" 2>/dev/null || true
             if [ "$syncFlag" = "1" ]; then
               for RFILE in "${d}HOME/.claude/CLAUDE.md" "${d}HOME/.gemini/GEMINI.md"; do
                 RDIR=$d(dirname "${d}RFILE")
