@@ -18,10 +18,10 @@
 package org.attache.chat
 
 /**
- * A question Claude asked with `AskUserQuestion`, as attache-cli reads it
+ * A question Claude asked with `AskUserQuestion`, as attache-host reads it
  * off the pane (`screen`): one question or several (as tabs), each picked
  * from a list or, as multiple choice, ticked; and the last tab, where the
- * answers are reviewed and submitted. attache-cli moves the cursor to a row,
+ * answers are reviewed and submitted. attache-host moves the cursor to a row,
  * reads the screen again, and only then presses Enter.
  */
 data class QuestionPrompt(

@@ -28,7 +28,7 @@ import org.json.JSONObject
 import kotlin.random.Random
 
 /**
- * The chat mode's way to the host: attache-cli (XueshiQiao/Attache `cli/`),
+ * The chat mode's way to the host: attache-host (XueshiQiao/Attache `host/`),
  * which the phone installs on connect ([TmuxControl.cli]). Everything about
  * agents, which pane runs which, what they are doing, their conversations,
  * comes from it, read from what the agents write for themselves; nothing the
@@ -42,20 +42,20 @@ import kotlin.random.Random
 /** What `input` did: sent, or why not. */
 data class InputResult(val sent: Boolean, val why: String?)
 
-/** What attache-cli read off a Claude pane; nothing at all on another agent. */
+/** What attache-host read off a Claude pane; nothing at all on another agent. */
 data class ScreenReading(
     /** Claude's input box is on screen. */
     val prompt: Boolean,
     val approval: ApprovalPrompt?,
     val panel: List<String>?,
-    /** attache-cli's hash of [panel]: an Enter, the key that chooses, names
+    /** attache-host's hash of [panel]: an Enter, the key that chooses, names
      * it and is pressed only on that very panel. */
     val panelFingerprint: String?,
     val activity: AgentActivity?,
     /** A question Claude asked (`AskUserQuestion`). */
     val question: QuestionPrompt? = null,
     /** The next message Claude suggests, drawn faint in its own empty input
-     * box (attache-cli 0.3.32, XueshiQiao/Attache#47). Offered in our
+     * box (attache-host 0.3.32, XueshiQiao/Attache#47). Offered in our
      * composer only: taking it fills our field and sends Claude nothing. */
     val suggestion: String? = null,
 )
@@ -66,14 +66,14 @@ data class Project(val id: String, val name: String, val path: String, val comma
 /**
  * A name put on a tmux window ("Follow up", "Daily") so a window worth
  * coming back to stands apart from one to close when it is done. Which tags
- * there are is attache-cli's, in the host's `~/.config/attache-tags.toml`;
+ * there are is attache-host's, in the host's `~/.config/attache-tags.toml`;
  * which window carries which is the window's own tmux option
  * `@attache_tags`, tag ids joined by commas. [color] is one of
- * [AttacheCli.TAG_COLORS].
+ * [AttacheHost.TAG_COLORS].
  */
 data class WindowTag(val id: String, val name: String, val color: String)
 
-/** What attache-cli's cards say about a host's panes: each window's tags
+/** What attache-host's cards say about a host's panes: each window's tags
  * (window id → tag ids) and each name a person gave a pane (pane id → name). */
 data class Cards(val tags: Map<String, List<String>> = emptyMap(), val names: Map<String, String> = emptyMap())
 
@@ -87,10 +87,10 @@ data class ProjectOpening(val why: String?, val window: String?, val pane: Strin
 /** The three things a project is, as typed. */
 data class ProjectDraft(val name: String, val path: String, val command: String)
 
-object AttacheCli {
+object AttacheHost {
     /**
-     * Runs `attache-cli <args>` and returns what it printed; null when
-     * attache-cli is not there or tmux refused.
+     * Runs `attache-host <args>` and returns what it printed; null when
+     * attache-host is not there or tmux refused.
      *
      * **What `run-shell` prints is not its reply.** Measured on tmux 3.6a over
      * a control client: the reply block arrives empty and the output follows
@@ -104,7 +104,7 @@ object AttacheCli {
     /** [lines], given a way to send one tmux command and read its reply. */
     internal suspend fun linesVia(query: suspend (String) -> List<String>, cli: String, args: String): List<String>? {
         // Per call: the phone and the tablet can ask the same server at once.
-        val buffer = "attache-cli-" + Random.nextLong().toULong().toString(16)
+        val buffer = "attache-host-" + Random.nextLong().toULong().toString(16)
         val script = "${shell(cli)} $args 2>/dev/null | tmux load-buffer -b $buffer -"
         try {
             query("run-shell " + tmuxQuote(script.replace("#", "##")))
@@ -127,7 +127,7 @@ object AttacheCli {
         }
     }
 
-    /** Runs `attache-cli <args>` for its effect only. */
+    /** Runs `attache-host <args>` for its effect only. */
     suspend fun run(tmux: TmuxControl, args: String): Boolean = tmux.cli()?.let { runVia(tmux::query, it, args) } ?: false
 
     /** [run], given a way to send one tmux command. */
@@ -138,7 +138,7 @@ object AttacheCli {
         false
     }
 
-    // Projects (attache-cli 0.3.9): a folder and the command to start in
+    // Projects (attache-host 0.3.9): a folder and the command to start in
     // it, kept on the host in ~/.config/attache-projects.toml, so a window
     // can be closed and made again with one tap, here and on the desktop.
     // Only ids are written into a command as themselves; the three pieces of
@@ -164,15 +164,15 @@ object AttacheCli {
     /** Null when it happened; else why not, in words to show. */
     private fun refusal(lines: List<String>?, flag: String): String? {
         if (lines == null) return "the host did not answer"
-        val o = answer(lines, flag) ?: return "attache-cli on the host does not know projects yet (it needs 0.3.13)"
-        return if (o.optBoolean(flag)) null else o.optString("why").ifEmpty { "attache-cli refused" }
+        val o = answer(lines, flag) ?: return "attache-host on the host does not know projects yet (it needs 0.3.13)"
+        return if (o.optBoolean(flag)) null else o.optString("why").ifEmpty { "attache-host refused" }
     }
 
     /**
      * The saved projects, in the file's order, and the person's often-used
      * commands; null when the host could not be asked or did not answer
      * whole. A whole answer ends with a `{"commands":[…]}` line: without it
-     * (an attache-cli that failed prints nothing) there is no telling "none
+     * (an attache-host that failed prints nothing) there is no telling "none
      * saved" from "not read".
      */
     suspend fun projects(tmux: TmuxControl): ProjectList? {
@@ -212,14 +212,14 @@ object AttacheCli {
         return refusal(lines(tmux, "project remove $id"), "removed")
     }
 
-    // Window tags (attache-cli 0.3.22). Only ids and colour names are
+    // Window tags (attache-host 0.3.22). Only ids and colour names are
     // written into a command as themselves; a tag's name goes base64-encoded.
 
-    /** The colour names attache-cli accepts, in the order a picker offers them. */
+    /** The colour names attache-host accepts, in the order a picker offers them. */
     val TAG_COLORS = listOf("gray", "red", "orange", "yellow", "green", "teal", "blue", "purple", "pink")
 
     /** The host's tags in the file's order; null when the host could not be
-     * asked or its attache-cli does not know tags. */
+     * asked or its attache-host does not know tags. */
     suspend fun tags(tmux: TmuxControl): List<WindowTag>? = parseTags(lines(tmux, "tags") ?: return null)
 
     internal fun parseTags(out: List<String>): List<WindowTag>? {
@@ -246,9 +246,9 @@ object AttacheCli {
         val idArg = id?.let { "--id $it " } ?: ""
         val out = lines(tmux, "tag save $idArg--name ${b64(name.trim())} --color $color")
         tagRefusal(out, "saved")?.let { return null to it }
-        val o = answer(out, "saved") ?: return null to "attache-cli answered without the tag"
+        val o = answer(out, "saved") ?: return null to "attache-host answered without the tag"
         val kept = o.optString("id")
-        if (!PROJECT_ID.matches(kept)) return null to "attache-cli answered without the tag"
+        if (!PROJECT_ID.matches(kept)) return null to "attache-host answered without the tag"
         return WindowTag(kept, o.optString("name"), o.optString("color")) to null
     }
 
@@ -260,12 +260,12 @@ object AttacheCli {
 
     private fun tagRefusal(lines: List<String>?, flag: String): String? {
         if (lines == null) return "the host did not answer"
-        val o = answer(lines, flag) ?: return "attache-cli on the host does not know tags yet (it needs 0.3.22)"
-        return if (o.optBoolean(flag)) null else o.optString("why").ifEmpty { "attache-cli refused" }
+        val o = answer(lines, flag) ?: return "attache-host on the host does not know tags yet (it needs 0.3.22)"
+        return if (o.optBoolean(flag)) null else o.optString("why").ifEmpty { "attache-host refused" }
     }
 
     /** Every window's tag ids on the server, keyed by window id; windows with
-     * none are absent. From attache-cli's cards (`attache-cli cards`, 0.3.36,
+     * none are absent. From attache-host's cards (`attache-host cards`, 0.3.36,
      * XueshiQiao/Attache#51): tmux holds no tags. */
     suspend fun windowTags(tmux: TmuxControl): Map<String, List<String>>? = try {
         val line = lines(tmux, "cards")?.firstOrNull { it.contains("\"cards\"") } ?: return null
@@ -276,7 +276,7 @@ object AttacheCli {
         null
     }
 
-    /** The `cards` line of `agents --watch` (or of `attache-cli cards`):
+    /** The `cards` line of `agents --watch` (or of `attache-host cards`):
      * each window's tags and each name a person gave a pane. */
     fun parseCards(event: JSONObject): Cards {
         val tags = mutableMapOf<String, List<String>>()
@@ -295,7 +295,7 @@ object AttacheCli {
         return Cards(tags, names)
     }
 
-    /** Makes [window] carry exactly [ids], on attache-cli's cards; every
+    /** Makes [window] carry exactly [ids], on attache-host's cards; every
      * client hears of it from its watch. False when refused. */
     suspend fun setWindowTags(tmux: TmuxControl, window: String, ids: List<String>): Boolean {
         if (!WINDOW_ID.matches(window)) return false
@@ -324,7 +324,7 @@ object AttacheCli {
     /**
      * A new pane beside [pane] (below with [down]), in its folder: the agent
      * the pane runs, started the same way as a new conversation, or with
-     * [shell] the shell (attache-cli 0.3.52 `split`; the decisions are in the
+     * [shell] the shell (attache-host 0.3.52 `split`; the decisions are in the
      * desktop repository's docs/split-panes.md). tmux makes the new pane its
      * window's active one. [ProjectOpening.why] is null when it was made.
      */
@@ -334,7 +334,7 @@ object AttacheCli {
         // Quoted: this is a shell line, and `%3` is safe but kept like the others.
         val out = lines(tmux, "split '$pane'$flags")
         refusal(out, "split")?.let { return ProjectOpening(it, null, null) }
-        val o = answer(out, "split") ?: return ProjectOpening("attache-cli on the host is too old to split", null, null)
+        val o = answer(out, "split") ?: return ProjectOpening("attache-host on the host is too old to split", null, null)
         return ProjectOpening(
             why = null,
             window = o.optString("window").takeIf { WINDOW_ID.matches(it) },
@@ -349,7 +349,7 @@ object AttacheCli {
         return ProjectDraft(o.optString("name"), o.optString("path"), o.optString("command"))
     }
 
-    /** Every agent, or the one in [pane]; null when attache-cli could not be asked. */
+    /** Every agent, or the one in [pane]; null when attache-host could not be asked. */
     suspend fun agents(tmux: TmuxControl, pane: String? = null): List<AgentPane>? {
         require(pane == null || PANE.matches(pane)) { "not a pane id" }
         val out = lines(tmux, if (pane == null) "agents" else "agents --pane $pane") ?: return null
@@ -357,7 +357,7 @@ object AttacheCli {
     }
 
     /**
-     * Makes [name] [pane]'s title (attache-cli 0.3.5), which the agent in it
+     * Makes [name] [pane]'s title (attache-host 0.3.5), which the agent in it
      * then cannot change, so the phone, the desktop and every terminal on
      * tmux show the same name; a blank [name] gives the title back to the
      * agent. Nothing is typed into the agent. True when tmux took it.
@@ -384,7 +384,7 @@ object AttacheCli {
 
     /**
      * Types [text] into [pane], then Enter: one message at a time per pane,
-     * whichever device sends it. attache-cli sends it only if Claude's own
+     * whichever device sends it. attache-host sends it only if Claude's own
      * input box is on screen with nothing over it, read again on the host
      * just before typing.
      */
@@ -411,7 +411,7 @@ object AttacheCli {
 
     /**
      * Picks row [row] of the question on screen: an answer's number, or
-     * `submit` for a multiple choice's Submit row. attache-cli moves the
+     * `submit` for a multiple choice's Submit row. attache-host moves the
      * cursor there with arrows, reads the screen again, and presses Enter
      * only if the cursor arrived on that very question ([fingerprint]).
      */
@@ -420,7 +420,7 @@ object AttacheCli {
         return parseInput(lines(tmux, "input $pane --choose $row --if question:$fingerprint"))
     }
 
-    /** What `input` printed; a host that printed nothing (attache-cli
+    /** What `input` printed; a host that printed nothing (attache-host
      * missing, or one from before protocol 2) sent nothing either. */
     fun parseInput(lines: List<String>?): InputResult {
         val o = lines?.lastOrNull()?.let {
@@ -441,8 +441,8 @@ object AttacheCli {
     }
 
     /** The shell command that keeps the host's AI subscription usage
-     * coming (`usage --watch`, attache-cli 0.3.0; refreshed by the Mac
-     * desktop app since 0.3.3). An older attache-cli prints its usage text
+     * coming (`usage --watch`, attache-host 0.3.0; refreshed by the Mac
+     * desktop app since 0.3.3). An older attache-host prints its usage text
      * and exits, which reads as no usage at all. */
     fun usageWatchCommand(cli: String): String = "${shell(cli)} usage --watch"
 
@@ -452,7 +452,7 @@ object AttacheCli {
         return parseAgents((0 until a.length()).mapNotNull { a.optJSONObject(it)?.toString() })
     }
 
-    /** What attache-cli read off the pane's screen (`screen`, or a watch's
+    /** What attache-host read off the pane's screen (`screen`, or a watch's
      * `screen` event). */
     fun screen(o: JSONObject): ScreenReading {
         val approval = o.optJSONObject("approval")?.let { a ->
@@ -509,7 +509,7 @@ object AttacheCli {
         ).takeIf { it.options.isNotEmpty() && FINGERPRINT.matches(it.fingerprint) }
     }
 
-    /** Why attache-cli did not send, in words for a notice. */
+    /** Why attache-host did not send, in words for a notice. */
     fun refusal(why: String?): String = when (why) {
         "question" -> "Answer the question first"
         "panel" -> "Close the panel first"
@@ -525,7 +525,7 @@ object AttacheCli {
         "not_working" -> "It has already stopped"
         "not_claude" -> "Only Claude's screen can be answered from here"
         "busy" -> "Another device is typing into this pane"
-        "unreachable" -> "attache-cli did not answer"
+        "unreachable" -> "attache-host did not answer"
         else -> "tmux did not take it"
     }.let { if (why == "enter_withheld") it else "$it, so nothing was sent" }
 
@@ -609,7 +609,7 @@ object AttacheCli {
 
             "agent" -> ChatItem.AgentText(key, o.optString("text"))
 
-            // attache-cli 0.3.17: a line written to the person that the
+            // attache-host 0.3.17: a line written to the person that the
             // transcript files as thinking. Shown, not folded with the work.
             "narration" -> ChatItem.AgentText(key, o.optString("text"), narration = true)
 

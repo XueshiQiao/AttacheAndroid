@@ -17,7 +17,7 @@
 
 package org.attache.chat
 
-/** A Claude Code permission menu, as attache-cli reads it off the bottom of
+/** A Claude Code permission menu, as attache-host reads it off the bottom of
  * its pane (`screen`); the reader is there, once for every client. */
 data class ApprovalPrompt(
     /** What the menu is about: the tool header, its description and the
@@ -25,7 +25,7 @@ data class ApprovalPrompt(
     val subject: List<String>,
     val question: String,
     val options: List<Option>,
-    /** attache-cli's hash of the rows the menu was read from: an answer
+    /** attache-host's hash of the rows the menu was read from: an answer
      * names it, and the host presses the digit only while that very menu
      * is on screen. */
     val fingerprint: String,

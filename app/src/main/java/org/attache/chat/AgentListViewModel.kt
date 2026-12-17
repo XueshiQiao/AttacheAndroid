@@ -111,7 +111,7 @@ class AgentListViewModel @Inject constructor(
         if (tmux == null) return onDone(false)
         viewModelScope.launch {
             val ok = try {
-                AttacheCli.rename(tmux, agent.paneId, name)
+                AttacheHost.rename(tmux, agent.paneId, name)
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
                 false
@@ -138,7 +138,7 @@ class AgentListViewModel @Inject constructor(
     }
 
     /**
-     * Pushed rather than polled: `attache-cli agents --watch` reads every
+     * Pushed rather than polled: `attache-host agents --watch` reads every
      * agent on the host every 1.5 s (0.08 s with 26 agents) and sends the
      * list over an exec channel of its own only when something changed, so
      * an agent that starts waiting shows within a couple of seconds and the
@@ -148,11 +148,11 @@ class AgentListViewModel @Inject constructor(
         while (true) {
             val cli = tmux.cli()
             if (cli == null) {
-                pollError.value = "attache-cli could not be installed or run on this host"
+                pollError.value = "attache-host could not be installed or run on this host"
             } else {
                 val lines = JsonLines()
                 try {
-                    tmux.follow(AttacheCli.watchCommand(cli)) { chunk ->
+                    tmux.follow(AttacheHost.watchCommand(cli)) { chunk ->
                         for (line in lines.feed(chunk)) {
                             val event = try {
                                 JSONObject(line)
@@ -160,10 +160,10 @@ class AgentListViewModel @Inject constructor(
                                 continue
                             }
                             when (event.optString("t")) {
-                                // Tags and names, from attache-cli's cards and
+                                // Tags and names, from attache-host's cards and
                                 // the tag list (XueshiQiao/Attache#51).
                                 "cards" -> {
-                                    tmux.noteCards(AttacheCli.parseCards(event))
+                                    tmux.noteCards(AttacheHost.parseCards(event))
                                     continue
                                 }
 
@@ -176,7 +176,7 @@ class AgentListViewModel @Inject constructor(
 
                                 else -> continue
                             }
-                            val found = AttacheCli.agentsEvent(event)
+                            val found = AttacheHost.agentsEvent(event)
                             agents.value = found
                             AgentDirectory.put(hostId, found)
                             pollError.value = null

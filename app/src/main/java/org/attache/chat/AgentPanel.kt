@@ -103,7 +103,7 @@ data class TagState(
 
 /**
  * A host's tags for whichever screen shows the agent list: read through
- * attache-cli and changed through it, never kept anywhere but on the host.
+ * attache-host and changed through it, never kept anywhere but on the host.
  * What was read last is held per host in memory, so a list that opens shows
  * its chips at once and the read that follows only corrects them.
  */
@@ -143,7 +143,7 @@ class HostTags(
 
     private suspend fun readTagList(tmux: TmuxControl) {
         val read = try {
-            AttacheCli.tags(tmux)
+            AttacheHost.tags(tmux)
         } catch (e: Exception) {
             if (e is CancellationException) throw e
             null
@@ -155,7 +155,7 @@ class HostTags(
     private val askedAbout = mutableSetOf<String>()
 
     private suspend fun readWindowTags(tmux: TmuxControl) {
-        val read = AttacheCli.windowTags(tmux) ?: return
+        val read = AttacheHost.windowTags(tmux) ?: return
         set { it.copy(windowTags = read) }
         val known = _state.value.tags.map { it.id }.toSet()
         val unknown = read.values.flatten().filter { it !in known && it !in askedAbout }
@@ -178,7 +178,7 @@ class HostTags(
         // went on first.
         val ordered = _state.value.tags.map { it.id }.filter { it in wanted }
         scope.launch {
-            val ok = AttacheCli.setWindowTags(tmux, agent.windowId, ordered)
+            val ok = AttacheHost.setWindowTags(tmux, agent.windowId, ordered)
             readWindowTags(tmux)
             onDone(ok)
         }
@@ -189,7 +189,7 @@ class HostTags(
     fun create(name: String, color: String, applyTo: AgentPane?, onDone: (String?) -> Unit) {
         val tmux = control.value ?: return onDone("the host is not connected")
         scope.launch {
-            val (tag, why) = AttacheCli.saveTag(tmux, null, name, color)
+            val (tag, why) = AttacheHost.saveTag(tmux, null, name, color)
             readTagList(tmux)
             if (tag != null && applyTo != null) {
                 val carried = _state.value.windowTags[applyTo.windowId].orEmpty().toSet()
@@ -203,17 +203,17 @@ class HostTags(
     fun update(tag: WindowTag, name: String, color: String, onDone: (String?) -> Unit) {
         val tmux = control.value ?: return onDone("the host is not connected")
         scope.launch {
-            val (_, why) = AttacheCli.saveTag(tmux, tag.id, name, color)
+            val (_, why) = AttacheHost.saveTag(tmux, tag.id, name, color)
             readTagList(tmux)
             onDone(why)
         }
     }
 
-    /** Forgets [tag]; attache-cli takes it off every window. */
+    /** Forgets [tag]; attache-host takes it off every window. */
     fun delete(tag: WindowTag, onDone: (String?) -> Unit) {
         val tmux = control.value ?: return onDone("the host is not connected")
         scope.launch {
-            val why = AttacheCli.removeTag(tmux, tag.id)
+            val why = AttacheHost.removeTag(tmux, tag.id)
             readTagList(tmux)
             readWindowTags(tmux)
             onDone(why)
@@ -235,9 +235,9 @@ class HostUsage(private val hostId: UUID) {
     private val _usage = MutableStateFlow(UsageDirectory.get(hostId))
     val usage: StateFlow<Map<String, ProviderUsage>> = _usage.asStateFlow()
 
-    /** What attache-cli last heard from the desktop, which does the asking:
+    /** What attache-host last heard from the desktop, which does the asking:
      * `ok`, `not_running`, `failed`, `unsupported`, or null before the first
-     * answer (or from an attache-cli older than 0.3.3). */
+     * answer (or from an attache-host older than 0.3.3). */
     private val _desktop = MutableStateFlow<String?>(null)
     val desktop: StateFlow<String?> = _desktop.asStateFlow()
 
@@ -367,7 +367,7 @@ internal sealed interface ListEntry {
          * the first in pane order among equals. */
         val top get() = agents.minBy { it.phase.ordinal }
 
-        /** No agent names a window that holds several (cli/README.md, "A
+        /** No agent names a window that holds several (host/README.md, "A
          * window's name"): its folder does. The rule says the repository,
          * else the folder; the list has no repository, so the folder. */
         val name get() = agents.first().let { it.path.trimEnd('/').substringAfterLast('/').ifEmpty { it.windowName } }

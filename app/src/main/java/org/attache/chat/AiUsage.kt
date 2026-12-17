@@ -68,7 +68,7 @@ import org.attache.tmux.TmuxControl
 import org.json.JSONObject
 
 /**
- * One AI subscription's quota windows, as `attache-cli usage --watch` passes
+ * One AI subscription's quota windows, as `attache-host usage --watch` passes
  * them on from AIUsageKit on the host. Nothing is worked out here except the
  * clock: how far into a window it is, which only the phone's own time can
  * say between two updates.
@@ -170,12 +170,12 @@ internal fun shownProviders(usage: Map<String, ProviderUsage>): List<ProviderUsa
     .sortedBy { PROVIDER_ORDER.indexOf(it.provider).let { i -> if (i < 0) PROVIDER_ORDER.size else i } }
 
 /**
- * Follows `attache-cli usage --watch` on [tmux] until cancelled or the
+ * Follows `attache-host usage --watch` on [tmux] until cancelled or the
  * channel closes, handing each provider's line to [onUsage] and what the
  * desktop app said to [onDesktop]: `ok`, `not_running`, `failed` or
- * `unsupported` (attache-cli 0.3.3). The asking is the Mac desktop app's —
+ * `unsupported` (attache-host 0.3.3). The asking is the Mac desktop app's —
  * Claude's login is in the macOS keychain, which an SSH login cannot read
- * (XueshiQiao/Attache#39), so attache-cli has the app refresh AIUsageKit's
+ * (XueshiQiao/Attache#39), so attache-host has the app refresh AIUsageKit's
  * cache — and the phone only listens. A broken channel is never surfaced:
  * usage is a side panel, and the next attempt comes soon.
  */
@@ -188,7 +188,7 @@ internal suspend fun followUsage(
         val cli = tmux.cli() ?: return
         val lines = JsonLines()
         try {
-            tmux.follow(AttacheCli.usageWatchCommand(cli)) { chunk ->
+            tmux.follow(AttacheHost.usageWatchCommand(cli)) { chunk ->
                 for (line in lines.feed(chunk)) {
                     val event = try {
                         JSONObject(line)

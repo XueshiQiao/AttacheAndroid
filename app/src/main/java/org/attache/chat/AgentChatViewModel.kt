@@ -177,7 +177,7 @@ class AgentChatViewModel @Inject constructor(
     private var nextPendingId = 1L
     private var nextImageId = 1L
 
-    /** What the header shows, as attache-cli reads it from the agent's own
+    /** What the header shows, as attache-host reads it from the agent's own
      * files (and, for Claude, its status line snapshot). */
     @Volatile private var transcriptStatus: AgentStatus? = null
 
@@ -294,7 +294,7 @@ class AgentChatViewModel @Inject constructor(
      * keys, and a sentence would answer a question nobody read.
      */
     fun send(text: String) {
-        // The lines go as they were written: attache-cli pastes them, and a
+        // The lines go as they were written: attache-host pastes them, and a
         // pasted newline is a new line in the agent's box, not a send.
         val words = text.replace("\r\n", "\n").trim()
         val tmux = control ?: return
@@ -323,16 +323,16 @@ class AgentChatViewModel @Inject constructor(
         _uiState.update { it.copy(pending = it.pending + pending, images = emptyList()) }
         viewModelScope.launch {
             try {
-                // attache-cli types it: copy mode left first, a `/` or `!`
+                // attache-host types it: copy mode left first, a `/` or `!`
                 // command typed key by key, anything else as one bracketed
                 // paste, then Enter, holding the pane so a message from the
                 // tablet at the same moment cannot interleave, and only into
                 // Claude's own input box: pasted into a picker, its Enter
                 // would choose something.
-                val result = AttacheCli.send(tmux, paneId, body)
+                val result = AttacheHost.send(tmux, paneId, body)
                 if (!result.sent) {
                     _uiState.update { s ->
-                        s.copy(pending = s.pending.filterNot { it.id == pending.id }, notice = AttacheCli.refusal(result.why))
+                        s.copy(pending = s.pending.filterNot { it.id == pending.id }, notice = AttacheHost.refusal(result.why))
                     }
                     return@launch
                 }
@@ -358,8 +358,8 @@ class AgentChatViewModel @Inject constructor(
                 // after the turn ended lands on the idle prompt, and two of
                 // those open Claude's rewind menu, a step away from cutting
                 // the conversation back and losing its prompt cache.
-                val result = AttacheCli.key(tmux, paneId, "Escape", "working")
-                if (!result.sent) _uiState.update { it.copy(notice = AttacheCli.refusal(result.why)) }
+                val result = AttacheHost.key(tmux, paneId, "Escape", "working")
+                if (!result.sent) _uiState.update { it.copy(notice = AttacheHost.refusal(result.why)) }
             } catch (e: Exception) {
                 if (e is CancellationException) currentCoroutineContext().ensureActive()
                 _uiState.update { it.copy(notice = "Not sent: ${e.message}") }
@@ -411,7 +411,7 @@ class AgentChatViewModel @Inject constructor(
     fun removeImage(id: Long) = _uiState.update { s -> s.copy(images = s.images.filterNot { it.id == id }) }
 
     /**
-     * Answers the menu on screen by its number. attache-cli reads the screen
+     * Answers the menu on screen by its number. attache-host reads the screen
      * again on the host and presses the digit only if the very same menu is
      * still there: answered at the desk in the meantime, a stray digit would
      * land in the agent's input box instead.
@@ -424,11 +424,11 @@ class AgentChatViewModel @Inject constructor(
                 // Claude Code selects on the digit alone; an Enter after it
                 // would submit whatever sits in its input box. The host
                 // presses it only while this very menu is on screen.
-                val result = AttacheCli.key(tmux, paneId, option.number.toString(), "approval:${shown.fingerprint}")
+                val result = AttacheHost.key(tmux, paneId, option.number.toString(), "approval:${shown.fingerprint}")
                 if (result.sent) {
                     _uiState.update { it.copy(prompt = null) }
                 } else {
-                    _uiState.update { it.copy(notice = AttacheCli.refusal(result.why)) }
+                    _uiState.update { it.copy(notice = AttacheHost.refusal(result.why)) }
                 }
             } catch (e: Exception) {
                 if (e is CancellationException) currentCoroutineContext().ensureActive()
@@ -439,7 +439,7 @@ class AgentChatViewModel @Inject constructor(
 
     /**
      * Picks an answer to the question on screen (for a multiple choice, ticks
-     * it). attache-cli moves the cursor there, reads the screen again, and
+     * it). attache-host moves the cursor there, reads the screen again, and
      * presses Enter only if the cursor arrived on that very question. What
      * the card shows next comes from the next screen read, not from here.
      */
@@ -460,8 +460,8 @@ class AgentChatViewModel @Inject constructor(
         val shown = _uiState.value.question ?: return
         viewModelScope.launch {
             try {
-                val result = AttacheCli.choose(tmux, paneId, row, shown.fingerprint)
-                if (!result.sent) _uiState.update { it.copy(notice = AttacheCli.refusal(result.why)) }
+                val result = AttacheHost.choose(tmux, paneId, row, shown.fingerprint)
+                if (!result.sent) _uiState.update { it.copy(notice = AttacheHost.refusal(result.why)) }
             } catch (e: Exception) {
                 if (e is CancellationException) currentCoroutineContext().ensureActive()
                 _uiState.update { it.copy(notice = "Not sent: ${e.message}") }
@@ -488,7 +488,7 @@ class AgentChatViewModel @Inject constructor(
         if (tmux == null) return onDone(false)
         viewModelScope.launch {
             val ok = try {
-                AttacheCli.rename(tmux, agent.paneId, name)
+                AttacheHost.rename(tmux, agent.paneId, name)
             } catch (e: Exception) {
                 if (e is CancellationException) currentCoroutineContext().ensureActive()
                 false
@@ -500,7 +500,7 @@ class AgentChatViewModel @Inject constructor(
 
     /**
      * A new pane beside this agent's (below with [down]): the same agent as a
-     * new conversation, or with [shell] the shell (attache-cli `split`).
+     * new conversation, or with [shell] the shell (attache-host `split`).
      * [onDone] gets what was made, or why not.
      */
     fun split(down: Boolean, shell: Boolean, onDone: (ProjectOpening) -> Unit) {
@@ -509,7 +509,7 @@ class AgentChatViewModel @Inject constructor(
         if (tmux == null || pane == null) return onDone(ProjectOpening("not connected to the host", null, null))
         viewModelScope.launch {
             val made = try {
-                AttacheCli.split(tmux, pane, down, shell)
+                AttacheHost.split(tmux, pane, down, shell)
             } catch (e: Exception) {
                 if (e is CancellationException) currentCoroutineContext().ensureActive()
                 Timber.w("split failed: %s", e.message)
@@ -544,7 +544,7 @@ class AgentChatViewModel @Inject constructor(
         if (agentsRefresh?.isActive == true) return
         agentsRefresh = viewModelScope.launch {
             try {
-                val agents = AttacheCli.agents(tmux) ?: return@launch
+                val agents = AttacheHost.agents(tmux) ?: return@launch
                 AgentDirectory.put(hostId, agents)
                 _uiState.update { it.copy(allAgents = agents) }
             } catch (e: Exception) {
@@ -555,7 +555,7 @@ class AgentChatViewModel @Inject constructor(
     }
 
     /**
-     * This pane's agent and screen, pushed by attache-cli (`agents --watch
+     * This pane's agent and screen, pushed by attache-host (`agents --watch
      * --pane`) over an exec channel of its own: the host reads them every
      * half second and sends only what changed, so nothing is polled over
      * the link and the approval dock does not lag the screen.
@@ -570,7 +570,7 @@ class AgentChatViewModel @Inject constructor(
         while (true) {
             val lines = JsonLines()
             try {
-                tmux.follow(AttacheCli.watchCommand(cli, paneId)) { chunk ->
+                tmux.follow(AttacheHost.watchCommand(cli, paneId)) { chunk ->
                     for (line in lines.feed(chunk)) {
                         val event = try {
                             JSONObject(line)
@@ -578,8 +578,8 @@ class AgentChatViewModel @Inject constructor(
                             continue
                         }
                         when (event.optString("t")) {
-                            "agents" -> onAgent(tmux, AttacheCli.agentsEvent(event).firstOrNull())
-                            "screen" -> onScreen(AttacheCli.screen(event))
+                            "agents" -> onAgent(tmux, AttacheHost.agentsEvent(event).firstOrNull())
+                            "screen" -> onScreen(AttacheHost.screen(event))
                         }
                     }
                 }
@@ -589,7 +589,7 @@ class AgentChatViewModel @Inject constructor(
             } catch (e: Exception) {
                 Timber.w(e, "pane watch failed")
             }
-            // The channel is gone; otherwise attache-cli ended on its own, so
+            // The channel is gone; otherwise attache-host ended on its own, so
             // start it again shortly.
             if (tmux.isClosed) return@coroutineScope
             delay(WATCH_RETRY_MS)
@@ -658,7 +658,7 @@ class AgentChatViewModel @Inject constructor(
     }
 
     /**
-     * What attache-cli read off the screen. The approval dock and the panel
+     * What attache-host read off the screen. The approval dock and the panel
      * dock follow the agent's phase as before: a menu is answered only while
      * Claude says it waits, and so is a question; a panel is offered only
      * while it neither waits nor works.
@@ -738,8 +738,8 @@ class AgentChatViewModel @Inject constructor(
                 } else {
                     "panel"
                 }
-                val result = AttacheCli.key(tmux, paneId, key, condition)
-                if (!result.sent) _uiState.update { it.copy(panel = null, notice = AttacheCli.refusal(result.why)) }
+                val result = AttacheHost.key(tmux, paneId, key, condition)
+                if (!result.sent) _uiState.update { it.copy(panel = null, notice = AttacheHost.refusal(result.why)) }
             } catch (e: Exception) {
                 if (e is CancellationException) currentCoroutineContext().ensureActive()
                 _uiState.update { it.copy(notice = "Not sent: ${e.message}") }
@@ -748,7 +748,7 @@ class AgentChatViewModel @Inject constructor(
     }
 
     private suspend fun follow(tmux: TmuxControl, path: String?) {
-        if (path == null || !AttacheCli.isFollowablePath(path)) {
+        if (path == null || !AttacheHost.isFollowablePath(path)) {
             _uiState.update { it.copy(transcript = if (path == null) TranscriptStatus.LOADING else TranscriptStatus.MISSING) }
             return
         }
@@ -819,7 +819,7 @@ class AgentChatViewModel @Inject constructor(
         if (agent == null || agent.phase != AgentPhase.DONE) return
         val conversation = agent.conversation ?: return
         try {
-            AttacheCli.seen(tmux, agent.kind, conversation)
+            AttacheHost.seen(tmux, agent.kind, conversation)
         } catch (e: Exception) {
             if (e is CancellationException) throw e
         }
@@ -834,7 +834,7 @@ class AgentChatViewModel @Inject constructor(
         private const val WATCH_RETRY_MS = 3_000L
         private const val CONFIRM_MS = 15_000L
 
-        /** The agents attache-cli reads conversations for. */
+        /** The agents attache-host reads conversations for. */
         private val FOLLOWED = setOf("claude", "agy")
         private val PANEL_KEYS = setOf("Up", "Down", "Left", "Right", "Enter", "Escape", "Tab")
     }

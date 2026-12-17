@@ -20,13 +20,13 @@ package org.attache.tmux
 import android.content.Context
 
 /**
- * The attache-cli builds this app carries (`assets/attache-cli/<os>-<arch>/`,
- * from XueshiQiao/Attache `cli/build-all.sh`), and how to pick one for a host.
- * attache-cli is what the chat mode reads agents through; the phone installs
+ * The attache-host builds this app carries (`assets/attache-host/<os>-<arch>/`,
+ * from XueshiQiao/Attache `host/build-all.sh`), and how to pick one for a host.
+ * attache-host is what the chat mode reads agents through; the phone installs
  * it itself, so nothing on the host has to have been set up by anyone else.
  */
-internal object AttacheCliBundle {
-    private const val DIR = "attache-cli"
+internal object AttacheHostBundle {
+    private const val DIR = "attache-host"
 
     fun version(context: Context): String? = try {
         context.assets.open("$DIR/version.txt").bufferedReader().use { it.readText().trim() }.ifEmpty { null }
@@ -50,7 +50,7 @@ internal object AttacheCliBundle {
     }
 
     fun binary(context: Context, build: String): ByteArray? = try {
-        context.assets.open("$DIR/$build/attache-cli").use { it.readBytes() }
+        context.assets.open("$DIR/$build/attache-host").use { it.readBytes() }
     } catch (_: Exception) {
         null
     }

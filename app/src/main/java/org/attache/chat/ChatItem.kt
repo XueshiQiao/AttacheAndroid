@@ -22,8 +22,8 @@ sealed interface ChatItem {
     val key: String
 
     /** One of the person's messages. The rest beside [text] and [queued] is
-     * there where the transcript says (attache-cli 0.3.27 on) and null when
-     * an older attache-cli or the transcript does not. */
+     * there where the transcript says (attache-host 0.3.27 on) and null when
+     * an older attache-host or the transcript does not. */
     data class UserText(
         override val key: String,
         val text: String,

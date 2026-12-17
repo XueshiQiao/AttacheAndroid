@@ -42,14 +42,14 @@ import java.util.concurrent.atomic.AtomicReference
 class ConversationsTest {
     private val host = UUID.randomUUID()
 
-    /** Transcripts whose `attache-cli follow` is running now. */
+    /** Transcripts whose `attache-host follow` is running now. */
     private val following = ConcurrentHashMap.newKeySet<String>()
 
     /** Every follow command started, in order. */
     private val commands = CopyOnWriteArrayList<String>()
 
     /**
-     * A channel whose `follow` answers as attache-cli does: `hello`, the
+     * A channel whose `follow` answers as attache-host does: `hello`, the
      * rows, the status, and more rows while the test adds them to [extra].
      */
     private val extra = ConcurrentHashMap<String, CopyOnWriteArrayList<String>>()
@@ -81,7 +81,7 @@ class ConversationsTest {
                             ).toByteArray(),
                     )
                     var sent = 0
-                    // attache-cli runs until the channel ends.
+                    // attache-host runs until the channel ends.
                     while (self.get()?.isClosed != true) {
                         val more = extra[path].orEmpty()
                         while (sent < more.size) onChunk((more[sent++] + "\n").toByteArray())
@@ -94,7 +94,7 @@ class ConversationsTest {
             },
         ).also {
             self.set(it)
-            it.cliInstalled("/h/.local/bin/attache-cli")
+            it.cliInstalled("/h/.local/bin/attache-host")
         }
     }
 
@@ -111,7 +111,7 @@ class ConversationsTest {
         val view = live(c)
         assertEquals("hello ${path(1)}", (view.items.single() as ChatItem.UserText).text)
         assertEquals(100L, view.historyStart)
-        assertEquals("'/h/.local/bin/attache-cli' follow claude '${path(1)}'", commands.single())
+        assertEquals("'/h/.local/bin/attache-host' follow claude '${path(1)}'", commands.single())
         // Opened again: the same one, already read, still followed.
         assertSame(c, Conversations.get(host, path(1), "claude", Dispatchers.Default))
         assertTrue(path(1) in following)

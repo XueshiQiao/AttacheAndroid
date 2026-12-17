@@ -31,26 +31,26 @@ import org.junit.runner.RunWith
 import java.io.File
 
 /**
- * The real attache-cli this app carries, reached the way the chat mode
+ * The real attache-host this app carries, reached the way the chat mode
  * reaches it: `run-shell` on a tmux control client, the output handed back
  * through a buffer. Reading `run-shell`'s own reply passed every other test
  * and returned nothing on the phone from b58 to b60; this is the test that
  * would have said so.
  *
  * An isolated server (`-L`) on every command, started with a home folder of
- * the test's own, so what attache-cli reads and writes stays there.
+ * the test's own, so what attache-host reads and writes stays there.
  */
 @RunWith(AndroidJUnit4::class)
-class AttacheCliTmuxTest {
-    private val socket = "attache-cli-phone-check-${ProcessHandle.current().pid()}"
+class AttacheHostTmuxTest {
+    private val socket = "attache-host-phone-check-${ProcessHandle.current().pid()}"
     private val tmux = listOf("/opt/homebrew/bin/tmux", "/usr/local/bin/tmux", "/usr/bin/tmux").firstOrNull { File(it).canExecute() }
     private val cli = File(
-        "src/main/assets/attache-cli/" + when (System.getProperty("os.arch")) {
+        "src/main/assets/attache-host/" + when (System.getProperty("os.arch")) {
             "aarch64" -> "darwin-arm64"
             else -> "darwin-x86_64"
-        } + "/attache-cli",
+        } + "/attache-host",
     ).absoluteFile
-    private val home = kotlin.io.path.createTempDirectory("attache-cli-home").toFile()
+    private val home = kotlin.io.path.createTempDirectory("attache-host-home").toFile()
     private var client: Process? = null
     private var socketPath: String? = null
 
@@ -114,11 +114,11 @@ class AttacheCliTmuxTest {
 
     @Test
     fun itsOutputComesBackThroughTheBufferAndTheBufferGoes() = runBlocking {
-        val out = AttacheCli.linesVia(q, cli.path, "version")!!
+        val out = AttacheHost.linesVia(q, cli.path, "version")!!
         assertEquals(2, JSONObject(out.single()).getInt("protocol"))
-        assertTrue(query("list-buffers").none { it.startsWith("attache-cli-") })
+        assertTrue(query("list-buffers").none { it.startsWith("attache-host-") })
         // Nothing printed is no rows, not a failure.
-        assertEquals(emptyList<String>(), AttacheCli.linesVia(q, cli.path, "agents"))
+        assertEquals(emptyList<String>(), AttacheHost.linesVia(q, cli.path, "agents"))
     }
 
     @Test
@@ -128,22 +128,22 @@ class AttacheCliTmuxTest {
         val endedMs = (System.currentTimeMillis() / 1000 - 60) * 1000
         File(home, ".claude/sessions/$pid.json").writeText("""{"sessionId":"s1","cwd":"/w","status":"idle","statusUpdatedAt":$endedMs}""")
         File(home, ".claude/projects/-w").mkdirs()
-        // A turn is Done only once Claude replied in it (attache-cli 0.3.34):
+        // A turn is Done only once Claude replied in it (attache-host 0.3.34):
         // the reply's time is when the turn ended.
         val at = java.time.Instant.ofEpochMilli(endedMs).toString()
         File(home, ".claude/projects/-w/s1.jsonl").writeText(
             """{"type":"assistant","timestamp":"$at","message":{"model":"claude-opus"}}""" + "\n",
         )
-        val agents = AttacheCli.parseAgents(AttacheCli.linesVia(q, cli.path, "agents")!!)
+        val agents = AttacheHost.parseAgents(AttacheHost.linesVia(q, cli.path, "agents")!!)
         assertEquals(1, agents.size)
         assertEquals("claude", agents[0].kind)
         assertEquals("s1", agents[0].conversation)
         assertEquals(AgentPhase.DONE, agents[0].phase)
-        assertTrue(AttacheCli.runVia(q, cli.path, "seen claude s1"))
-        assertEquals(AgentPhase.IDLE, AttacheCli.parseAgents(AttacheCli.linesVia(q, cli.path, "agents")!!)[0].phase)
+        assertTrue(AttacheHost.runVia(q, cli.path, "seen claude s1"))
+        assertEquals(AgentPhase.IDLE, AttacheHost.parseAgents(AttacheHost.linesVia(q, cli.path, "agents")!!)[0].phase)
     }
 
-    /** `cat` standing in for an agent, named `codex` so attache-cli knows it
+    /** `cat` standing in for an agent, named `codex` so attache-host knows it
      * as one by name: a pane with no agent in it takes no message at all. */
     private fun fakeAgent(): String {
         val agent = File(home, "codex")
@@ -160,7 +160,7 @@ class AttacheCliTmuxTest {
         query("new-window -t probe ${fakeAgent()}")
         val pane = query("display-message -p -t probe '#{pane_id}'").single().trim()
         val b64 = java.util.Base64.getEncoder().encodeToString("你好 # world".toByteArray())
-        assertEquals(InputResult(true, null), AttacheCli.parseInput(AttacheCli.linesVia(q, cli.path, "input $pane --text $b64 --enter")))
+        assertEquals(InputResult(true, null), AttacheHost.parseInput(AttacheHost.linesVia(q, cli.path, "input $pane --text $b64 --enter")))
         var screen = ""
         repeat(30) {
             screen = query("capture-pane -p -J -t $pane").joinToString("\n")
@@ -175,7 +175,7 @@ class AttacheCliTmuxTest {
         query("new-window -t probe cat")
         val pane = query("display-message -p -t probe '#{pane_id}'").single().trim()
         val b64 = java.util.Base64.getEncoder().encodeToString("hello".toByteArray())
-        assertEquals(InputResult(false, "no_agent"), AttacheCli.parseInput(AttacheCli.linesVia(q, cli.path, "input $pane --text $b64 --enter")))
+        assertEquals(InputResult(false, "no_agent"), AttacheHost.parseInput(AttacheHost.linesVia(q, cli.path, "input $pane --text $b64 --enter")))
         Thread.sleep(300)
         assertFalse(query("capture-pane -p -J -t $pane").joinToString("\n").contains("hello"))
     }

@@ -56,7 +56,7 @@ data class ConversationView(
  * Followed rather than caught up on return: catching up from an offset needs
  * to know the file was only appended to since, which a rewind may not
  * honour; a follow that never stopped sees whatever the file does, as the
- * open page always has. What it costs is one `attache-cli follow` on the host
+ * open page always has. What it costs is one `attache-host follow` on the host
  * per kept conversation, sending only what its agent writes.
  *
  * Kept for as long as the connection lasts: when its channel closes, a
@@ -91,8 +91,8 @@ object Conversations {
 }
 
 /**
- * One conversation, followed by `attache-cli follow` on a scope of its own
- * rather than a page's, so that it outlives the page. attache-cli reads the
+ * One conversation, followed by `attache-host follow` on a scope of its own
+ * rather than a page's, so that it outlives the page. attache-host reads the
  * transcript on the host and sends rows: the first read, then each change,
  * from the first row that changed.
  */
@@ -110,8 +110,8 @@ class LiveConversation internal constructor(
     private val _view = MutableStateFlow(ConversationView())
     val view: StateFlow<ConversationView> = _view.asStateFlow()
 
-    // What the current follow has sent, indexed as attache-cli indexes it
-    // (see [AttacheCli.splice]). On the lane only.
+    // What the current follow has sent, indexed as attache-host indexes it
+    // (see [AttacheHost.splice]). On the lane only.
     private var items: List<ChatItem?> = emptyList()
     private var status: AgentStatus? = null
     private var plan: List<PlanStep> = emptyList()
@@ -157,7 +157,7 @@ class LiveConversation internal constructor(
             // What was shown stays until the new read has something to show:
             // after a reconnect, or while earlier history loads, the old rows.
             var fresh = true
-            val ok = tmux.follow(AttacheCli.followCommand(cli, kind, path, before)) { chunk ->
+            val ok = tmux.follow(AttacheHost.followCommand(cli, kind, path, before)) { chunk ->
                 for (line in lines.feed(chunk)) {
                     val event = try {
                         JSONObject(line)
@@ -175,19 +175,19 @@ class LiveConversation internal constructor(
                         "items" -> {
                             val from = event.optInt("from")
                             val rows = event.optJSONArray("items") ?: JSONArray()
-                            items = AttacheCli.splice(items, from, rows, fresh)
+                            items = AttacheHost.splice(items, from, rows, fresh)
                             fresh = false
                             before = null
                             publish()
                         }
 
                         "status" -> {
-                            status = AttacheCli.status(event)
+                            status = AttacheHost.status(event)
                             if (!fresh) publish()
                         }
 
                         "plan" -> {
-                            val next = AttacheCli.plan(event)
+                            val next = AttacheHost.plan(event)
                             if (next != plan) {
                                 plan = next
                                 if (!fresh) publish()
@@ -197,7 +197,7 @@ class LiveConversation internal constructor(
                 }
             }
             if (!ok && items.isEmpty()) _view.update { it.copy(state = TranscriptStatus.MISSING) }
-            // The channel is gone; otherwise attache-cli ended on its own, so
+            // The channel is gone; otherwise attache-host ended on its own, so
             // try again shortly.
             if (tmux.isClosed) return
             delay(RETRY_MS)

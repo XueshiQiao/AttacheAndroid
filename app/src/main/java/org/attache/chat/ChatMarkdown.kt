@@ -106,7 +106,7 @@ internal sealed interface MdBlock {
     data class Preformatted(val text: String, val indent: Int = 0) : MdBlock
 
     /** A ```mermaid block whose closing fence has arrived: drawn as a
-     * picture when attache-cli on the host can lay it out, and as the code
+     * picture when attache-host on the host can lay it out, and as the code
      * it is until then ([ChatDiagram]). */
     data class Diagram(val source: String, val indent: Int = 0) : MdBlock
 

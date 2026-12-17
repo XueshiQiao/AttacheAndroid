@@ -311,7 +311,7 @@ class TmuxControl(
 
     private val _incomingPushFiles = MutableSharedFlow<String>(extraBufferCapacity = 32)
 
-    /** Remote file paths pushed from the computer via `attache-cli send <file>`. */
+    /** Remote file paths pushed from the computer via `attache-host send <file>`. */
     val incomingPushFiles: SharedFlow<String> = _incomingPushFiles.asSharedFlow()
 
     private val _activeDownload = MutableStateFlow<FileDownloadProgress?>(null)
@@ -338,7 +338,7 @@ class TmuxControl(
 
     private val _tagRevisions = MutableStateFlow(TagRevisions())
 
-    /** Every pane a person renamed, and its name, from attache-cli's cards. */
+    /** Every pane a person renamed, and its name, from attache-host's cards. */
     @Volatile private var renamedTitles: Map<String, String> = emptyMap()
 
     /** The host's agents, from the `agents --watch` the notifications keep. */
@@ -347,7 +347,7 @@ class TmuxControl(
     /**
      * Moves whenever the host's tag list or some window's tags changed, as
      * the host's `agents --watch` says in its `tags` and `cards` lines
-     * (attache-cli 0.3.36, XueshiQiao/Attache#51) — told, never asked on a
+     * (attache-host 0.3.36, XueshiQiao/Attache#51) — told, never asked on a
      * timer, and nothing of it is in tmux.
      */
     val tagRevisions: StateFlow<TagRevisions> = _tagRevisions.asStateFlow()
@@ -406,18 +406,18 @@ class TmuxControl(
     /** Whether this channel has ended; a new one replaces it on reconnect. */
     val isClosed: Boolean get() = synchronized(pending) { closed }
 
-    /** attache-cli's absolute path on the host once it is installed and
+    /** attache-host's absolute path on the host once it is installed and
      * current, or null when it could not be. */
     private val cliPath = CompletableDeferred<String?>()
 
     /**
-     * The path of attache-cli on the host, the program the chat mode reads
+     * The path of attache-host on the host, the program the chat mode reads
      * agents through, waiting for the install that runs on connect; null when
      * it could not be installed (no build for the host, or the upload failed).
      */
     suspend fun cli(): String? = withTimeoutOrNull(CLI_WAIT_MS) { cliPath.await() }
 
-    /** Says where attache-cli is, once: the install on connect does, and a
+    /** Says where attache-host is, once: the install on connect does, and a
      * test standing in for it. */
     internal fun cliInstalled(path: String?) {
         cliPath.complete(path)
@@ -473,10 +473,10 @@ class TmuxControl(
                 val autoSyncRules = appContext?.let { AttacheFileStorage.isAutoSyncAgentRulesEnabled(it) } ?: true
                 cliInstalled(
                     try {
-                        installAttacheCli(binDir)
+                        installAttacheHost(binDir)
                     } catch (e: Exception) {
                         if (e is CancellationException) throw e
-                        Timber.w(e, "attache-cli install failed")
+                        Timber.w(e, "attache-host install failed")
                         null
                     },
                 )
@@ -615,7 +615,7 @@ class TmuxControl(
     }
 
     /** [window] named by [WindowName][org.attache.chat.WindowName], from what
-     * tmux and attache-cli last said. */
+     * tmux and attache-host last said. */
     private fun named(window: TmuxWindow): TmuxWindow {
         val agent = agents.firstOrNull { it.windowId == window.id }
         val pane = agent?.paneId ?: window.paneId
@@ -641,7 +641,7 @@ class TmuxControl(
     }
 
     /**
-     * Renaming a window names the pane it is named after, through attache-cli
+     * Renaming a window names the pane it is named after, through attache-host
      * (`rename`), so every client shows the new name; a blank [newName] gives
      * the title back to the program in the pane. True when it was renamed.
      */
@@ -651,7 +651,7 @@ class TmuxControl(
         val pane = agents.firstOrNull { it.windowId == windowId }?.paneId
             ?: window?.paneId?.takeIf { PANE_ID.matches(it) }
             ?: return false
-        val ok = org.attache.chat.AttacheCli.rename(this, pane, newName)
+        val ok = org.attache.chat.AttacheHost.rename(this, pane, newName)
         refresh()
         return ok
     }
@@ -930,7 +930,7 @@ class TmuxControl(
     }
 
     /**
-     * The files this computer pushed with `attache-cli send` lately, newest first,
+     * The files this computer pushed with `attache-host send` lately, newest first,
      * wherever they are on it — the list a declined or cancelled push can be
      * fetched again from. Files no longer on the computer are left out.
      */
@@ -973,60 +973,61 @@ class TmuxControl(
     }
 
     /**
-     * Installs attache-cli into [remoteBinDir] when the host has none, or an
+     * Installs attache-host into [remoteBinDir] when the host has none, or an
      * older one than this app carries (never a newer one: the desktop app or
      * another phone may have put that there), and puts it into the agents'
-     * configs (`attache-cli setup`). Returns its absolute path.
+     * configs (`attache-host setup`). Returns its absolute path.
      *
      * The binary goes up as a file in /tmp and is moved into place by rename,
      * so an agent running it (its status line does, every few seconds) never
      * finds half a binary.
      */
-    private suspend fun installAttacheCli(remoteBinDir: String): String? {
+    private suspend fun installAttacheHost(remoteBinDir: String): String? {
         val context = appContext ?: return null
-        val bundled = AttacheCliBundle.version(context) ?: return null
+        val bundled = AttacheHostBundle.version(context) ?: return null
         val d = "$"
         val quotedBinDir = "'" + remoteBinDir.trim().ifBlank { "~/.local/bin" }.replace("'", "'\"'\"'") + "'"
         val resolve = "RAW_BIN=$quotedBinDir; case \"${d}RAW_BIN\" in \"~\"*) BIN_DIR=\"${d}HOME$d{RAW_BIN#\\~}\" ;; *) BIN_DIR=\"${d}RAW_BIN\" ;; esac; "
         val probe = exec(
             resolve + "printf 'BIN:%s\\n' \"${d}BIN_DIR\"; printf 'OS:%s\\n' \"$d(uname -s)\"; printf 'ARCH:%s\\n' \"$d(uname -m)\"; " +
-                "printf 'HAVE:%s\\n' \"$d(\"${d}BIN_DIR/attache-cli\" version 2>/dev/null)\"",
+                "printf 'HAVE:%s\\n' \"$d(\"${d}BIN_DIR/attache-host\" version 2>/dev/null)\"",
         ) ?: return null
         fun field(name: String) = probe.lineSequence().firstOrNull { it.startsWith("$name:") }?.substringAfter(':')?.trim().orEmpty()
         val binDir = field("BIN").takeIf { it.startsWith("/") } ?: return null
-        val path = "$binDir/attache-cli"
+        val path = "$binDir/attache-host"
         val installed = try {
             org.json.JSONObject(field("HAVE")).optString("version").ifEmpty { null }
         } catch (_: Exception) {
             null
         }
-        if (installed == null || AttacheCliBundle.older(installed, bundled)) {
-            val build = AttacheCliBundle.buildFor(field("OS"), field("ARCH")) ?: return null
-            val bytes = AttacheCliBundle.binary(context, build) ?: return null
-            val uploaded = upload(UploadSource("attache-cli.bin", bytes.size.toLong()) { bytes.inputStream() }) { _, _ -> } ?: return null
+        if (installed == null || AttacheHostBundle.older(installed, bundled)) {
+            val build = AttacheHostBundle.buildFor(field("OS"), field("ARCH")) ?: return null
+            val bytes = AttacheHostBundle.binary(context, build) ?: return null
+            val uploaded = upload(UploadSource("attache-host.bin", bytes.size.toLong()) { bytes.inputStream() }) { _, _ -> } ?: return null
             val q = { p: String -> "'" + p.replace("'", "'\"'\"'") + "'" }
             val moved = exec(
                 "mkdir -p ${q(binDir)} && mv -f ${q(uploaded)} ${q("$path.new")} && chmod 755 ${q("$path.new")} && " +
                     "mv -f ${q("$path.new")} ${q(path)} && ${q(path)} version",
             )
             if (moved?.contains("\"protocol\"") != true) return null
-            Timber.i("attache-cli %s installed at %s (was %s)", bundled, path, installed ?: "none")
+            Timber.i("attache-host %s installed at %s (was %s)", bundled, path, installed ?: "none")
         }
         val setup = exec("'" + path.replace("'", "'\"'\"'") + "' setup")
-        Timber.i("attache-cli setup: %s", setup?.trim())
+        Timber.i("attache-host setup: %s", setup?.trim())
         return path
     }
 
     /**
      * Makes the computer able to send files to the phone with
-     * `attache-cli send` (attache-cli 0.3.36 dropped the `attache-send` name,
-     * XueshiQiao/Attache#53): puts [remoteBinDir] (default `~/.local/bin`,
-     * where attache-cli is installed) on the tmux server's global `PATH`,
-     * takes away an `attache-send` this app put there before (a link to
-     * attache-cli, or its own script), and optionally writes the usage rule
-     * into `~/.claude/CLAUDE.md` and `~/.gemini/GEMINI.md` on the host — or
-     * turns a rule it wrote earlier for `attache-send` into the new one — so
-     * an agent there sends files out of the box.
+     * `attache-host send` (attache-cli 0.3.36 dropped the `attache-send` name,
+     * XueshiQiao/Attache#53, and attache-cli became attache-host in 0.4.0):
+     * puts [remoteBinDir] (default `~/.local/bin`, where attache-host is
+     * installed) on the tmux server's global `PATH`, takes away an
+     * `attache-send` this app put there before (a link to attache-cli, or its
+     * own script), and optionally writes the usage rule into
+     * `~/.claude/CLAUDE.md` and `~/.gemini/GEMINI.md` on the host — or turns
+     * a rule it wrote earlier for `attache-send` or `attache-cli send` into
+     * the new one — so an agent there sends files out of the box.
      */
     suspend fun installRemoteSendHelper(
         remoteBinDir: String = "~/.local/bin",
@@ -1052,14 +1053,14 @@ class TmuxControl(
               for RFILE in "${d}HOME/.claude/CLAUDE.md" "${d}HOME/.gemini/GEMINI.md"; do
                 RDIR=$d(dirname "${d}RFILE")
                 mkdir -p "${d}RDIR" 2>/dev/null || true
-                if [ -f "${d}RFILE" ] && grep -q '/attache-send "<文件绝对路径>"' "${d}RFILE" 2>/dev/null; then
-                  perl -pi -e 's{/attache-send "<文件绝对路径>"}{/attache-cli send "<文件绝对路径>"}g' "${d}RFILE" 2>/dev/null || true
-                elif [ ! -f "${d}RFILE" ] || ! grep -q "attache-cli send" "${d}RFILE" 2>/dev/null; then
-                  printf '\n## 向手机 / Pad 发送文件 (Attaché File Transfer)\n- 当用户要求「把这个文件发给我」「传到我手机上」「发到 Pad 上」「把 APK / 视频 / 图片发给我」时，直接运行：\n  `%s/attache-cli send "<文件绝对路径>"`\n- 该命令会通过 tmux 触发用户的 Attaché 移动端自动将文件流式下载到手机/Pad 的公共收件箱目录。\n' "${d}BIN_DIR" >> "${d}RFILE"
+                if [ -f "${d}RFILE" ] && grep -qE '/(attache-send|attache-cli send) "<文件绝对路径>"' "${d}RFILE" 2>/dev/null; then
+                  perl -pi -e 's{/(?:attache-send|attache-cli send) "<文件绝对路径>"}{/attache-host send "<文件绝对路径>"}g' "${d}RFILE" 2>/dev/null || true
+                elif [ ! -f "${d}RFILE" ] || ! grep -q "attache-host send" "${d}RFILE" 2>/dev/null; then
+                  printf '\n## 向手机 / Pad 发送文件 (Attaché File Transfer)\n- 当用户要求「把这个文件发给我」「传到我手机上」「发到 Pad 上」「把 APK / 视频 / 图片发给我」时，直接运行：\n  `%s/attache-host send "<文件绝对路径>"`\n- 该命令会通过 tmux 触发用户的 Attaché 移动端自动将文件流式下载到手机/Pad 的公共收件箱目录。\n' "${d}BIN_DIR" >> "${d}RFILE"
                 fi
               done
             fi
-            echo "OK:${d}BIN_DIR/attache-cli"
+            echo "OK:${d}BIN_DIR/attache-host"
         """.trimIndent()
         return try {
             exec(script)?.contains("OK:") == true
@@ -1070,7 +1071,7 @@ class TmuxControl(
 
     /**
      * Atomically drains `~/.local/state/attache/outbox.queue` on the remote host (and
-     * the queue's place before attache-cli 0.3.36, `~/.local/share/attache`) and
+     * the queue's place before attache-host 0.3.36, `~/.local/share/attache`) and
      * enqueues each file path for background download into `Download/Attache/`.
      */
     private suspend fun drainRemotePushQueue(pushToken: String? = null, ask: Boolean = false): List<String> {
@@ -1433,7 +1434,7 @@ class TmuxControl(
                 recentWindows = recentWindows,
             )
             publishShareShortcuts(sessions, current)
-            // Check if the computer queued a file via `attache-cli send <file>`
+            // Check if the computer queued a file via `attache-host send <file>`
             handleRemotePushIfAny()
         } catch (e: CancellationException) {
             throw e

@@ -56,7 +56,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.launch
-import org.attache.chat.AttacheCli
+import org.attache.chat.AttacheHost
 import org.attache.chat.Project
 import org.attache.chat.ProjectDraft
 
@@ -190,7 +190,7 @@ fun NewWindowSheet(
 }
 
 /**
- * The host's saved projects (attache-cli keeps them, so the desktop shows
+ * The host's saved projects (attache-host keeps them, so the desktop shows
  * the same list): a tap makes a new window in the folder and runs the
  * command there; a window can be saved as one, and closed in the same step,
  * which is the point of saving it. Nothing is kept on the phone.
@@ -225,7 +225,7 @@ fun ProjectsPanel(
     fun say(text: String) = Toast.makeText(context, text, Toast.LENGTH_LONG).show()
 
     LaunchedEffect(reload, control) {
-        val got = AttacheCli.projects(control)
+        val got = AttacheHost.projects(control)
         unreachable = got == null
         if (got != null) {
             list = got.projects
@@ -238,7 +238,7 @@ fun ProjectsPanel(
         if (busy) return
         busy = true
         scope.launch {
-            val made = AttacheCli.openProject(control, project.id, session)
+            val made = AttacheHost.openProject(control, project.id, session)
             if (made.why == null && made.window != null) control.goTo(made.window)
             busy = false
             if (made.why != null) return@launch say("Not opened: ${made.why}")
@@ -251,7 +251,7 @@ fun ProjectsPanel(
         if (busy) return
         busy = true
         scope.launch {
-            val draft = AttacheCli.draftProject(control, window.id)
+            val draft = AttacheHost.draftProject(control, window.id)
             busy = false
             pickingWindow = false
             // Without a draft the form still opens: the name is known here,
@@ -269,7 +269,7 @@ fun ProjectsPanel(
             onSave = { draft, closeWindow ->
                 busy = true
                 scope.launch {
-                    val why = AttacheCli.saveProject(control, edit.id, draft)
+                    val why = AttacheHost.saveProject(control, edit.id, draft)
                     if (why != null) {
                         busy = false
                         say("Not saved: $why")
@@ -301,7 +301,7 @@ fun ProjectsPanel(
                     onClick = {
                         busy = true
                         scope.launch {
-                            val why = AttacheCli.removeProject(control, remove.id)
+                            val why = AttacheHost.removeProject(control, remove.id)
                             busy = false
                             removing = null
                             if (why != null) say("Not removed: $why")

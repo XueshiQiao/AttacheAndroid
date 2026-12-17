@@ -193,7 +193,7 @@ fun TagEditDialog(
 ) {
     var name by remember { mutableStateOf(tag?.name ?: "") }
     // Gray is the fallback colour, so a new tag starts on the next one.
-    var color by remember { mutableStateOf(tag?.color ?: AttacheCli.TAG_COLORS[2]) }
+    var color by remember { mutableStateOf(tag?.color ?: AttacheHost.TAG_COLORS[2]) }
     val focus = remember { FocusRequester() }
     LaunchedEffect(Unit) { focus.requestFocus() }
     val save = { if (name.isNotBlank()) onSave(name.trim(), color) }
@@ -218,7 +218,7 @@ fun TagEditDialog(
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    for (option in AttacheCli.TAG_COLORS) {
+                    for (option in AttacheHost.TAG_COLORS) {
                         val chosen = option == color
                         Box(
                             Modifier

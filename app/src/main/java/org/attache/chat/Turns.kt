@@ -25,9 +25,9 @@ import java.util.Locale
 import kotlin.math.roundToLong
 
 /**
- * What one turn cost and took, as attache-cli sums it (`previous_turn` on a
+ * What one turn cost and took, as attache-host sums it (`previous_turn` on a
  * person's message, `turn` on the status line; the desktop repo's
- * `cli/README.md`). Every count is 0 when an older attache-cli did not send
+ * `host/README.md`). Every count is 0 when an older attache-host did not send
  * it, so a host one release behind shows fewer numbers, never wrong ones.
  */
 data class TurnStats(
@@ -37,7 +37,7 @@ data class TurnStats(
     val input: Long = 0,
     val cacheRead: Long = 0,
     val cacheWrite: Long = 0,
-    /** How many requests found the prompt cache gone (attache-cli 0.3.41). */
+    /** How many requests found the prompt cache gone (attache-host 0.3.41). */
     val cacheLost: Long = 0,
     /** Includes [thinking]. */
     val output: Long = 0,
@@ -53,7 +53,7 @@ data class TurnStats(
     val interrupted: Boolean = false,
     /** At list price; null when no request's model has a price, and for agy. */
     val costUsd: Double? = null,
-    /** The model that wrote the turn's last reply (attache-cli 0.3.46). */
+    /** The model that wrote the turn's last reply (attache-host 0.3.46). */
     val replyModel: String? = null,
 )
 
@@ -81,7 +81,7 @@ internal data class TurnFooter(
  * `frames()` (`tui/src/chat/view.rs`), over the rows the phone draws.
  */
 internal object TurnFooters {
-    /** The note attache-cli writes where Claude Code compacted the conversation. */
+    /** The note attache-host writes where Claude Code compacted the conversation. */
     const val COMPACTED = "Earlier conversation was compacted"
 
     /**
@@ -375,7 +375,7 @@ internal object TurnLines {
     /**
      * The caption under a person's message: its number and send time, and,
      * apart, the amber note that the prompt cache had lapsed when it was
-     * sent (attache-cli says so for Claude only).
+     * sent (attache-host says so for Claude only).
      */
     fun caption(row: ChatItem.UserText, now: Long, words: TurnWords, zone: ZoneId = ZoneId.systemDefault()): Pair<String, String?> {
         val plain = listOfNotNull(row.number?.let(words::number), row.at?.let { TurnFormat.clock(it, now, zone) })

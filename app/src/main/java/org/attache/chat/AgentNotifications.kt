@@ -65,7 +65,7 @@ object AgentAlertRule {
      * matters. Readings after a reconnect compare against the last one before
      * it, so a turn that ended while the phone was offline is still told.
      *
-     * A pane attache-cli could not read ([unknown]) keeps its last phase: a
+     * A pane attache-host could not read ([unknown]) keeps its last phase: a
      * session file caught mid-rewrite would otherwise turn Working into Idle
      * and back into Done with nothing to compare against.
      */
@@ -187,7 +187,7 @@ object AgentNotifications {
 
 /**
  * Watches every connected host's agents from the service, whichever screen
- * is up or none: `attache-cli agents --watch` over an exec channel of its
+ * is up or none: `attache-host agents --watch` over an exec channel of its
  * own, as the agent list does, for as long as the host's `tmux -C` channel
  * is up. A turn that ends while the connection is down is told on the first
  * reading after it comes back.
@@ -227,7 +227,7 @@ class AgentWatcher(
             if (cli != null) {
                 val lines = JsonLines()
                 try {
-                    tmux.follow(AttacheCli.watchCommand(cli)) { chunk ->
+                    tmux.follow(AttacheHost.watchCommand(cli)) { chunk ->
                         for (line in lines.feed(chunk)) {
                             val event = try {
                                 JSONObject(line)
@@ -235,9 +235,9 @@ class AgentWatcher(
                                 continue
                             }
                             when (event.optString("t")) {
-                                // Tags and names, from attache-cli's cards and
+                                // Tags and names, from attache-host's cards and
                                 // the tag list (XueshiQiao/Attache#51).
-                                "cards" -> { tmux.noteCards(AttacheCli.parseCards(event)); continue }
+                                "cards" -> { tmux.noteCards(AttacheHost.parseCards(event)); continue }
                                 "tags" -> { tmux.noteTagList(event.optJSONArray("tags")?.toString() ?: ""); continue }
                                 "agents" -> {}
                                 else -> continue
@@ -260,7 +260,7 @@ class AgentWatcher(
     }
 
     private fun onAgents(host: UUID, hostName: String, event: JSONObject, tmux: TmuxControl) {
-        val agents = AttacheCli.agentsEvent(event)
+        val agents = AttacheHost.agentsEvent(event)
         AgentDirectory.put(host, agents)
         // Terminal mode names its windows by the same rule as the chat list.
         tmux.noteAgents(agents)

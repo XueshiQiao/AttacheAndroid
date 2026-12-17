@@ -73,7 +73,7 @@ import org.attache.tmux.TmuxControl
 import org.json.JSONObject
 
 /**
- * A ```` ```mermaid ```` block as a picture. attache-cli on the host draws
+ * A ```` ```mermaid ```` block as a picture. attache-host on the host draws
  * it (`mermaid`, 0.3.18) as a PNG, so the desktop shows the same one, and
  * this shows that PNG. No WebView draws anything here and none may: the
  * owner's ruling of 2026-11-15, after a first version that loaded an SVG
@@ -82,13 +82,13 @@ import org.json.JSONObject
  * **When it is asked for.** A block is a diagram only once its closing fence
  * has arrived ([ChatMarkdown]), so a reply still being written is never drawn
  * half-made. Then, when the block comes on screen: the PNG kept on this
- * phone if there is one, else attache-cli is asked to draw it and the file
+ * phone if there is one, else attache-host is asked to draw it and the file
  * is fetched from the host, and until a picture exists the block is the code
  * it always was. Every failure ends there too.
  *
  * What is remembered differs by what failed, and that is the part to keep:
- * attache-cli *refusing* the source is true of that source forever and is
- * kept for the life of the app; *no answer* (the link dropped, an attache-cli
+ * attache-host *refusing* the source is true of that source forever and is
+ * kept for the life of the app; *no answer* (the link dropped, an attache-host
  * from before `mermaid`, a fetch that failed) says nothing about the source
  * and is asked again after half a minute.
  */
@@ -100,7 +100,7 @@ internal object ChatDiagrams {
         data object Unanswered : Answer
     }
 
-    /** attache-cli refuses more than this itself; not asking keeps it off a command line. */
+    /** attache-host refuses more than this itself; not asking keeps it off a command line. */
     const val MAX_SOURCE = 64 * 1024
     private const val RETRY_AFTER_MS = 30_000L
 
@@ -108,7 +108,7 @@ internal object ChatDiagrams {
      * use, and a picture drawn for it is fine on a sparser one. */
     const val SCALE = 3
 
-    /** Raised by hand when attache-cli's defaults change what it draws for the same source. */
+    /** Raised by hand when attache-host's defaults change what it draws for the same source. */
     private const val GENERATION = 4
 
     private val refused = ConcurrentHashMap.newKeySet<String>()
@@ -181,7 +181,7 @@ internal object ChatDiagrams {
             refused += key
             return null
         }
-        return when (val answer = asking.withPermit { answer(AttacheCli.lines(control, args)) }) {
+        return when (val answer = asking.withPermit { answer(AttacheHost.lines(control, args)) }) {
             is Answer.Drawn -> {
                 val fetched = ChatMedia.downloading.withLock {
                     withContext(Dispatchers.IO) {

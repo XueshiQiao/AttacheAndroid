@@ -1529,7 +1529,7 @@ private fun QuestionDock(
                 )
                 if (question.tabs.isNotEmpty()) {
                     // The current tab shows on the host only in colour, so the
-                    // first one still open is taken for it, as attache-cli does.
+                    // first one still open is taken for it, as attache-host does.
                     val current = if (question.review) question.tabs.size else question.tabs.indexOfFirst { !it.answered }.let { if (it < 0) question.tabs.size else it }
                     question.tabs.forEachIndexed { k, tab ->
                         QuestionStep("${k + 1} ${tab.title}" + if (tab.answered) " ✓" else "", current = k == current, done = tab.answered)

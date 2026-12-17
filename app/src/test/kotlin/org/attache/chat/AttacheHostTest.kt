@@ -27,10 +27,10 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 
-/** What attache-cli prints, read the way the chat mode reads it. Shapes as
- * attache-cli 0.2.0 prints them (XueshiQiao/Attache cli/README.md). */
+/** What attache-host prints, read the way the chat mode reads it. Shapes as
+ * attache-host 0.2.0 prints them (XueshiQiao/Attache host/README.md). */
 @RunWith(AndroidJUnit4::class)
-class AttacheCliTest {
+class AttacheHostTest {
     private fun agent(fill: JSONObject.() -> Unit): String = JSONObject().apply {
         put("pane", "%145")
         put("session", "Dev")
@@ -50,13 +50,13 @@ class AttacheCliTest {
 
     @Test
     fun anAgentReadsAsTheListDrawsIt() {
-        val a = AttacheCli.parseAgents(listOf(agent {})).single()
+        val a = AttacheHost.parseAgents(listOf(agent {})).single()
         assertEquals("%145", a.paneId)
         assertEquals("Dev", a.sessionName)
         assertEquals("@4", a.windowId)
         assertEquals(AgentPhase.WORKING, a.phase)
         assertEquals(1793930260L, a.sinceEpochSec)
-        // An attache-cli from before `topic` names the agent by its kind.
+        // An attache-host from before `topic` names the agent by its kind.
         assertEquals("Claude", a.title)
         assertEquals("c94cb7d8", a.conversation)
         assertTrue(a.transcriptPath!!.endsWith("c94cb7d8.jsonl"))
@@ -65,19 +65,19 @@ class AttacheCliTest {
 
     @Test
     fun eachStateHasItsPhaseAndUnknownIsIdle() {
-        fun phase(state: String) = AttacheCli.parseAgents(listOf(agent { put("state", state) })).single().phase
+        fun phase(state: String) = AttacheHost.parseAgents(listOf(agent { put("state", state) })).single().phase
         assertEquals(AgentPhase.NEEDS_YOU, phase("needs_you"))
         assertEquals(AgentPhase.DONE, phase("done"))
         assertEquals(AgentPhase.IDLE, phase("idle"))
         assertEquals(AgentPhase.IDLE, phase("unknown"))
     }
 
-    /** The name every client draws (attache-cli's README, "A window's
-     * name"): the person's name, else attache-cli's `topic`, else its `label`.
+    /** The name every client draws (attache-host's README, "A window's
+     * name"): the person's name, else attache-host's `topic`, else its `label`.
      * Nothing here reads meaning into the raw title any more. */
     @Test
     fun anAgentIsNamedByTheRuleEveryClientFollows() {
-        fun title(fill: JSONObject.() -> Unit) = AttacheCli.parseAgents(listOf(agent(fill))).single().title
+        fun title(fill: JSONObject.() -> Unit) = AttacheHost.parseAgents(listOf(agent(fill))).single().title
         assertEquals("部署脚本", title {
             put("name", "部署脚本")
             put("topic", "Herdr 手机端通信与显示")
@@ -100,7 +100,7 @@ class AttacheCliTest {
 
     @Test
     fun aWindowIsNamedByTheSameRule() {
-        val agent = AttacheCli.parseAgents(listOf(agent { put("topic", "Fix the rail") })).single()
+        val agent = AttacheHost.parseAgents(listOf(agent { put("topic", "Fix the rail") })).single()
         assertEquals("名字", WindowName.heading("名字", agent, "2.1.311", "attache"))
         assertEquals("Fix the rail", WindowName.heading(null, agent, "2.1.311", "attache"))
         assertEquals("zsh", WindowName.heading(null, null, "zsh", "attache"))
@@ -109,7 +109,7 @@ class AttacheCliTest {
 
     @Test
     fun theListSortsByUrgencyThenMostRecent() {
-        val rows = AttacheCli.parseAgents(
+        val rows = AttacheHost.parseAgents(
             listOf(
                 agent {
                     put("pane", "%1")
@@ -140,7 +140,7 @@ class AttacheCliTest {
 
     @Test
     fun rowsReadAsTheChatDrawsThem() {
-        val tool = AttacheCli.item(
+        val tool = AttacheHost.item(
             JSONObject(
                 """{"type":"tool","key":"a-0","name":"Edit","summary":"a.kt","detail":"/x/a.kt","result":null,"error":false,"diff":[["-","val x = 1"],["+","val x = 2"],["…",""]]}""",
             ),
@@ -150,27 +150,27 @@ class AttacheCliTest {
         assertEquals(listOf(DiffLine('-', "val x = 1"), DiffLine('+', "val x = 2"), DiffLine('…', "")), tool.diff)
         assertEquals(
             ChatItem.UserText("q", "顺便跑测试", queued = true),
-            AttacheCli.item(JSONObject("""{"type":"user","key":"q","text":"顺便跑测试","queued":true}""")),
+            AttacheHost.item(JSONObject("""{"type":"user","key":"q","text":"顺便跑测试","queued":true}""")),
         )
         assertEquals(
             ChatItem.CommandOutput("o", "Context", isError = false, raw = "\u001b[1mContext"),
-            AttacheCli.item(JSONObject("""{"type":"output","key":"o","text":"Context","error":false,"raw":"\u001b[1mContext"}""")),
+            AttacheHost.item(JSONObject("""{"type":"output","key":"o","text":"Context","error":false,"raw":"\u001b[1mContext"}""")),
         )
-        assertEquals(ChatItem.Note("n", "Interrupted"), AttacheCli.item(JSONObject("""{"type":"note","key":"n","text":"Interrupted"}""")))
-        assertNull(AttacheCli.item(JSONObject("""{"type":"future-kind","key":"z"}""")))
+        assertEquals(ChatItem.Note("n", "Interrupted"), AttacheHost.item(JSONObject("""{"type":"note","key":"n","text":"Interrupted"}""")))
+        assertNull(AttacheHost.item(JSONObject("""{"type":"future-kind","key":"z"}""")))
         // `from` counts the rows this app cannot read too.
         val first = JSONArray("""[{"type":"user","key":"u","text":"hi"},{"type":"future-kind","key":"f"},{"type":"agent","key":"a","text":"one"}]""")
-        val rows = AttacheCli.splice(AttacheCli.splice(emptyList(), 0, first, fresh = true), 2, JSONArray("""[{"type":"agent","key":"a","text":"one, two"}]"""), fresh = false)
+        val rows = AttacheHost.splice(AttacheHost.splice(emptyList(), 0, first, fresh = true), 2, JSONArray("""[{"type":"agent","key":"a","text":"one, two"}]"""), fresh = false)
         assertEquals(listOf(ChatItem.UserText("u", "hi"), ChatItem.AgentText("a", "one, two")), rows.filterNotNull())
         assertEquals(
             ChatItem.AgentText("n-1", "Built; now the fonts.", narration = true),
-            AttacheCli.item(JSONObject("""{"type":"narration","key":"n-1","text":"Built; now the fonts."}""")),
+            AttacheHost.item(JSONObject("""{"type":"narration","key":"n-1","text":"Built; now the fonts."}""")),
         )
     }
 
     @Test
     fun theStatusReadsAsTheHeaderDrawsIt() {
-        val s = AttacheCli.status(
+        val s = AttacheHost.status(
             JSONObject(
                 """{"t":"status","source":"claude","model":"Opus 5.5","model_id":"claude-opus-5-5","effort":"high","context_tokens":539318,
                    "context_window":1000000,"context_percent":54,"cost_usd":1.25,"lines_added":null,"lines_removed":null,"thinking":null,
@@ -191,12 +191,12 @@ class AttacheCliTest {
     @Test
     fun aFollowCommandQuotesWhatItCarriesAndRefusesWhatItShouldNot() {
         assertEquals(
-            "'/h/.local/bin/attache-cli' follow claude '/h/it'\\''s/s.jsonl' --before 42",
-            AttacheCli.followCommand("/h/.local/bin/attache-cli", "claude", "/h/it's/s.jsonl", 42),
+            "'/h/.local/bin/attache-host' follow claude '/h/it'\\''s/s.jsonl' --before 42",
+            AttacheHost.followCommand("/h/.local/bin/attache-host", "claude", "/h/it's/s.jsonl", 42),
         )
-        assertFalse(AttacheCli.isFollowablePath("relative.jsonl"))
-        assertFalse(AttacheCli.isFollowablePath("/a\nb.jsonl"))
-        assertTrue(runCatching { AttacheCli.followCommand("/c", "claude; rm", "/a.jsonl") }.isFailure)
+        assertFalse(AttacheHost.isFollowablePath("relative.jsonl"))
+        assertFalse(AttacheHost.isFollowablePath("/a\nb.jsonl"))
+        assertTrue(runCatching { AttacheHost.followCommand("/c", "claude; rm", "/a.jsonl") }.isFailure)
     }
 
     @Test
@@ -209,8 +209,8 @@ class AttacheCliTest {
     }
 
     @Test
-    fun aScreenIsReadAsAttacheCliPrintsIt() {
-        val reading = AttacheCli.screen(
+    fun aScreenIsReadAsAttacheHostPrintsIt() {
+        val reading = AttacheHost.screen(
             JSONObject(
                 """{"t":"screen","pane":"%1","kind":"claude","prompt":false,"approval":{"subject":["Bash command","touch x"],""" +
                     """"question":"Do you want to proceed?","fingerprint":"0123456789abcdef","options":[""" +
@@ -224,32 +224,32 @@ class AttacheCliTest {
         assertNull(approval.options[0].risk)
         assertEquals("stops asking about this from now on", approval.options[1].risk)
         assertFalse(reading.prompt)
-        // A fingerprint that is not attache-cli's shape is no fingerprint:
+        // A fingerprint that is not attache-host's shape is no fingerprint:
         // an answer could not name the menu, so there is no menu to answer.
-        assertEquals("看到了", AttacheCli.screen(JSONObject("""{"prompt":true,"suggestion":"看到了"}""")).suggestion)
-        assertNull(AttacheCli.screen(JSONObject("""{"prompt":true,"suggestion":"  "}""")).suggestion)
-        assertNull(AttacheCli.screen(JSONObject("""{"prompt":true,"suggestion":null}""")).suggestion)
-        assertNull(AttacheCli.screen(JSONObject("""{"prompt":true}""")).suggestion)
-        assertNull(AttacheCli.screen(JSONObject("""{"approval":{"fingerprint":"x","options":[{"number":1,"label":"Yes"}]}}""")).approval)
-        val panel = AttacheCli.screen(JSONObject("""{"prompt":false,"panel":["Usage","Esc to exit"],"panel_fingerprint":"00000000000000ff"}"""))
+        assertEquals("看到了", AttacheHost.screen(JSONObject("""{"prompt":true,"suggestion":"看到了"}""")).suggestion)
+        assertNull(AttacheHost.screen(JSONObject("""{"prompt":true,"suggestion":"  "}""")).suggestion)
+        assertNull(AttacheHost.screen(JSONObject("""{"prompt":true,"suggestion":null}""")).suggestion)
+        assertNull(AttacheHost.screen(JSONObject("""{"prompt":true}""")).suggestion)
+        assertNull(AttacheHost.screen(JSONObject("""{"approval":{"fingerprint":"x","options":[{"number":1,"label":"Yes"}]}}""")).approval)
+        val panel = AttacheHost.screen(JSONObject("""{"prompt":false,"panel":["Usage","Esc to exit"],"panel_fingerprint":"00000000000000ff"}"""))
         assertEquals(listOf("Usage", "Esc to exit"), panel.panel)
         assertEquals("00000000000000ff", panel.panelFingerprint)
     }
 
     @Test
     fun inputSaysWhetherItWasSent() {
-        assertEquals(InputResult(true, null), AttacheCli.parseInput(listOf("""{"sent":true}""")))
-        assertEquals(InputResult(false, "panel_closed"), AttacheCli.parseInput(listOf("""{"sent":false,"why":"panel_closed"}""")))
-        // Nothing printed (no attache-cli, or one from before protocol 2) sent nothing.
-        assertEquals(InputResult(false, "unreachable"), AttacheCli.parseInput(emptyList()))
-        assertEquals(InputResult(false, "unreachable"), AttacheCli.parseInput(null))
+        assertEquals(InputResult(true, null), AttacheHost.parseInput(listOf("""{"sent":true}""")))
+        assertEquals(InputResult(false, "panel_closed"), AttacheHost.parseInput(listOf("""{"sent":false,"why":"panel_closed"}""")))
+        // Nothing printed (no attache-host, or one from before protocol 2) sent nothing.
+        assertEquals(InputResult(false, "unreachable"), AttacheHost.parseInput(emptyList()))
+        assertEquals(InputResult(false, "unreachable"), AttacheHost.parseInput(null))
     }
 
     @Test
     fun aQuestionIsReadWithItsTabsTicksAndSubmitRow() {
-        // The shape attache-cli 0.2.3 prints for a multiple choice, the
+        // The shape attache-host 0.2.3 prints for a multiple choice, the
         // second of two questions.
-        val reading = AttacheCli.screen(
+        val reading = AttacheHost.screen(
             JSONObject(
                 """{"prompt":false,"approval":null,"panel":null,"activity":null,"question":{"header":"",""" +
                     """"question":"Which sides?","tabs":[{"title":"Position","answered":true},{"title":"Sides","answered":false}],""" +
@@ -270,11 +270,11 @@ class AttacheCliTest {
 
     @Test
     fun aQuestionWithoutAFingerprintCannotBeAnswered() {
-        val reading = AttacheCli.screen(
+        val reading = AttacheHost.screen(
             JSONObject("""{"question":{"question":"Q","fingerprint":"XYZ","options":[{"number":1,"label":"A"}]}}"""),
         )
         assertNull(reading.question)
-        val review = AttacheCli.screen(
+        val review = AttacheHost.screen(
             JSONObject(
                 """{"question":{"question":"Review your answers","review":true,"fingerprint":"0123456789abcdef",""" +
                     """"answers":[{"question":"Which sides?","answer":"Left"}],"options":[{"number":1,"label":"Submit answers"},{"number":2,"label":"Cancel"}]}}""",
@@ -286,20 +286,20 @@ class AttacheCliTest {
 
     @Test
     fun tagsReadTheirListAnUnknownColourAsGrayAndDropABadId() {
-        val tags = AttacheCli.parseTags(
+        val tags = AttacheHost.parseTags(
             listOf(
                 """{"tags":[{"id":"a1","name":"持续跟进","color":"orange"},""" +
                     """{"id":"b2","name":"X","color":"mauve"},{"id":"bad id","name":"Y","color":"red"}],"colors":[]}""",
             ),
         )
         assertEquals(listOf(WindowTag("a1", "持续跟进", "orange"), WindowTag("b2", "X", "gray")), tags)
-        assertNull("no answer is not an empty list", AttacheCli.parseTags(emptyList()))
-        assertEquals(emptyList<WindowTag>(), AttacheCli.parseTags(listOf("""{"tags":[],"colors":[]}""")))
+        assertNull("no answer is not an empty list", AttacheHost.parseTags(emptyList()))
+        assertEquals(emptyList<WindowTag>(), AttacheHost.parseTags(listOf("""{"tags":[],"colors":[]}""")))
     }
 
     @Test
     fun theCardsLineGivesEachWindowsTagsAndEachPanesName() {
-        val read = AttacheCli.parseCards(
+        val read = AttacheHost.parseCards(
             org.json.JSONObject(
                 """{"t":"cards","panes":[""" +
                     """{"pane":"%1","window":"@1","name":null,"tags":["a1","b2","a1"]},""" +

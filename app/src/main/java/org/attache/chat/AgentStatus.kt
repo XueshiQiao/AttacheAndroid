@@ -17,7 +17,7 @@
 
 package org.attache.chat
 
-/** What the chat page's header shows about an agent, as attache-cli reads it
+/** What the chat page's header shows about an agent, as attache-host reads it
  * from the agent's own files and, for Claude, its status line snapshot. */
 data class AgentStatus(
     /** `claude`, `agy` or `grok`: whose payload this is. */
@@ -41,7 +41,7 @@ data class AgentStatus(
     val limits: List<Limit> = emptyList(),
     val version: String? = null,
     /** The latest record's time, epoch seconds: once the agent is done, when
-     * its last turn ended (attache-cli 0.3.27). */
+     * its last turn ended (attache-host 0.3.27). */
     val lastAt: Long? = null,
     /** The running (or last) turn so far. */
     val turn: TurnStats? = null,

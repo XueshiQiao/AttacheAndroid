@@ -981,7 +981,7 @@ fun AttacheFileInboxDialog(
                                 CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
                             } else if (remoteEntries.isEmpty()) {
                                 Text(
-                                    text = if (remoteFilterMode == "pushed") "这台电脑还没有用 attache-cli send 发过文件" else "该目录下没有找到文件",
+                                    text = if (remoteFilterMode == "pushed") "这台电脑还没有用 attache-host send 发过文件" else "该目录下没有找到文件",
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     modifier = Modifier.align(Alignment.Center),
                                 )
@@ -1020,16 +1020,16 @@ fun AttacheFileInboxDialog(
                                 .padding(horizontal = 12.dp, vertical = 6.dp),
                         ) {
                             Text(
-                                text = "💡 对 Agent 说「把这个文件发给我」或运行 ~/.local/bin/attache-cli send <文件>",
+                                text = "💡 对 Agent 说「把这个文件发给我」或运行 ~/.local/bin/attache-host send <文件>",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.weight(1f),
                             )
                             TextButton(
                                 onClick = {
-                                    val cmd = "${AttacheFileStorage.getRemoteBinDir(context)}/attache-cli send "
+                                    val cmd = "${AttacheFileStorage.getRemoteBinDir(context)}/attache-host send "
                                     val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                    clipboard.setPrimaryClip(ClipData.newPlainText("attache-cli send", cmd))
+                                    clipboard.setPrimaryClip(ClipData.newPlainText("attache-host send", cmd))
                                     onShowMessage("已复制命令: $cmd")
                                 },
                                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
@@ -1058,7 +1058,7 @@ fun AttacheFileInboxDialog(
                         OutlinedTextField(
                             value = remoteBinDirInput,
                             onValueChange = { remoteBinDirInput = it },
-                            label = { Text("远端电脑上 attache-cli 所在的目录") },
+                            label = { Text("远端电脑上 attache-host 所在的目录") },
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth(),
                         )
@@ -1107,7 +1107,7 @@ fun AttacheFileInboxDialog(
                                                 deployingHelper = false
                                                 onShowMessage(
                                                     if (ok) {
-                                                        "已保存并同步到远端: $remoteBinDirInput/attache-cli"
+                                                        "已保存并同步到远端: $remoteBinDirInput/attache-host"
                                                     } else {
                                                         "本地设置已保存（远端同步失败）"
                                                     },

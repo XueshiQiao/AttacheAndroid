@@ -47,13 +47,13 @@ data class AgentPane(
     val model: String? = null,
     /** The conversation's id: Claude's session, agy's conversation. */
     val conversation: String? = null,
-    /** The pane's title when the person renamed it (`attache-cli rename`):
+    /** The pane's title when the person renamed it (`attache-host rename`):
      * tmux keeps it as the pane's own title, so every client shows it. */
     val name: String? = null,
-    /** What the agent calls the conversation, cleaned by attache-cli
+    /** What the agent calls the conversation, cleaned by attache-host
      * (0.3.31); null while it has said nothing that names the work. */
     val topic: String? = null,
-    /** The agent's name for people (attache-cli 0.3.31). */
+    /** The agent's name for people (attache-host 0.3.31). */
     val label: String = "",
 )
 
@@ -76,11 +76,11 @@ fun newWindowPane(paneId: String, windowId: String?) = AgentPane(
 
 /**
  * A window's name, by the rule every client follows — the Mac app, the TUI
- * and this app (attache-cli's README, "A window's name"; the owner's rule,
+ * and this app (attache-host's README, "A window's name"; the owner's rule,
  * 2026-12-04), so one window reads the same everywhere: the pane's title when
  * a person renamed it, else the agent's `topic`, else its `label`, else the
  * program running. What a title means (Claude's ✳, "Claude Code" meaning
- * untitled, a shell's `user@host:folder`) is attache-cli's to decide; this
+ * untitled, a shell's `user@host:folder`) is attache-host's to decide; this
  * only orders the answers. The pane is the agent's, else the active one.
  */
 object WindowName {
@@ -91,7 +91,7 @@ object WindowName {
         else -> tmuxName
     }
 
-    /** The agent's name for people, for an attache-cli from before `label`. */
+    /** The agent's name for people, for an attache-host from before `label`. */
     fun label(kind: String): String = when (kind) {
         "claude" -> "Claude"
         "agy" -> "Antigravity"

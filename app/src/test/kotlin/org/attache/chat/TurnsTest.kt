@@ -290,13 +290,13 @@ class TurnsTest {
         val warm = TurnLines.caption(row.copy(cacheExpired = false), 1_796_855_400, words, utc)
         assertNull(warm.second)
         assertEquals("cache expired", TurnLines.caption(row.copy(previousAt = null), 1_796_855_400, words, utc).second)
-        // An older attache-cli sends neither: nothing to say.
+        // An older attache-host sends neither: nothing to say.
         assertEquals("" to null, TurnLines.caption(ChatItem.UserText("u", "hi"), 0, words, utc))
     }
 
     @Test
     fun aUserRowAndTheStatusCarryTheTurnNumbers() {
-        val row = AttacheCli.item(
+        val row = AttacheHost.item(
             JSONObject(
                 """{"type":"user","key":"u5","text":"go","at":9000,"previous_at":1192,"cache_expired":true,"number":5,
                 "previous_turn":{"requests":3,"input":1200000,"cache_read":1164000,"cache_lost":1,"output":3100,
@@ -314,15 +314,15 @@ class TurnsTest {
         assertTrue(t.interrupted)
         assertEquals(1.19, t.costUsd!!, 1e-9)
         assertEquals("claude-opus-5-5", t.replyModel)
-        // An older attache-cli: none of it, and nothing guessed.
-        val old = AttacheCli.item(JSONObject("""{"type":"user","key":"u","text":"go","queued":true}""")) as ChatItem.UserText
+        // An older attache-host: none of it, and nothing guessed.
+        val old = AttacheHost.item(JSONObject("""{"type":"user","key":"u","text":"go","queued":true}""")) as ChatItem.UserText
         assertTrue(old.queued)
         assertNull(old.at)
         assertNull(old.number)
         assertNull(old.previousTurn)
-        val status = AttacheCli.status(JSONObject("""{"source":"agy","last_at":9600,"turn":{"requests":2,"cost_usd":null}}"""))
+        val status = AttacheHost.status(JSONObject("""{"source":"agy","last_at":9600,"turn":{"requests":2,"cost_usd":null}}"""))
         assertEquals(9600L, status.lastAt)
         assertEquals(TurnStats(requests = 2), status.turn)
-        assertNull(AttacheCli.status(JSONObject("""{"source":"claude"}""")).turn)
+        assertNull(AttacheHost.status(JSONObject("""{"source":"claude"}""")).turn)
     }
 }

@@ -18,7 +18,7 @@
 package org.attache.chat
 
 /** Claude Code's live status line, `✻ Jitterbugging… (13s · ↓ 649 tokens)`,
- * as attache-cli reads it (`screen`). */
+ * as attache-host reads it (`screen`). */
 data class AgentActivity(
     /** The word with its ellipsis, `Jitterbugging…`. */
     val verb: String,
@@ -26,7 +26,7 @@ data class AgentActivity(
     val detail: String?,
 )
 
-/** One step of the plan an agent keeps while a turn runs, as attache-cli
+/** One step of the plan an agent keeps while a turn runs, as attache-host
  * sends it (`follow`'s `plan`, 0.3.26): agy's `update_steps`. agy draws
  * them under its spinner cut to the pane's width and to six rows; these
  * are whole. */
