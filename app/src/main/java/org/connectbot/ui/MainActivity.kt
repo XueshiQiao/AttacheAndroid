@@ -36,6 +36,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -166,6 +167,15 @@ class MainActivity : AppCompatActivity() {
             val authOnLaunchEnabled = appViewModel.authOnLaunchEnabled
             val themeMode by appViewModel.themeMode.collectAsState()
             val navController = rememberNavController()
+            // What `attache-host device call state` reports as the screen.
+            DisposableEffect(navController) {
+                val listener = androidx.navigation.NavController.OnDestinationChangedListener { _, destination, arguments ->
+                    val args = arguments?.keySet()?.joinToString(",") { "$it=${arguments.get(it)}" }.orEmpty()
+                    org.attache.link.shownScreen = listOfNotNull(destination.route, args.ifEmpty { null }).joinToString(" ")
+                }
+                navController.addOnDestinationChangedListener(listener)
+                onDispose { navController.removeOnDestinationChangedListener(listener) }
+            }
             val context = LocalContext.current
             var showPermissionRationale by remember { mutableStateOf(false) }
 

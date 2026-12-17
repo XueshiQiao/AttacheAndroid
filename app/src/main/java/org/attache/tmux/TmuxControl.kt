@@ -300,6 +300,9 @@ class TmuxControl(
     private val upload: suspend (UploadSource, (Long, Long) -> Unit) -> String? = { _, _ -> null },
     /** Streams a remote file into the given OutputStream with byte progress. */
     private val download: suspend (String, java.io.OutputStream, (Long, Long) -> Unit) -> Boolean = { _, _, _ -> false },
+    /** Runs a command on a second SSH connection to the host: the device
+     * link (org.attache.link.DeviceLinks) lives there. */
+    private val side: org.attache.link.SideChannel? = null,
     /** Application context so pushed files download in the background service even when UI is backgrounded. */
     private val appContext: android.content.Context? = null,
     /** Which host this is, so the list of files it pushed is kept apart from
@@ -471,15 +474,20 @@ class TmuxControl(
             jobs += scope.launch {
                 val binDir = appContext?.let { AttacheFileStorage.getRemoteBinDir(it) } ?: "~/.local/bin"
                 val autoSyncRules = appContext?.let { AttacheFileStorage.isAutoSyncAgentRulesEnabled(it) } ?: true
-                cliInstalled(
-                    try {
-                        installAttacheHost(binDir)
-                    } catch (e: Exception) {
-                        if (e is CancellationException) throw e
-                        Timber.w(e, "attache-host install failed")
-                        null
-                    },
-                )
+                val installed = try {
+                    installAttacheHost(binDir)
+                } catch (e: Exception) {
+                    if (e is CancellationException) throw e
+                    Timber.w(e, "attache-host install failed")
+                    null
+                }
+                cliInstalled(installed)
+                val ctx = appContext
+                if (installed != null && side != null && ctx != null && hostKey != null) {
+                    // A child of this job, which is one of `jobs`: it ends
+                    // with this connection.
+                    launch { org.attache.link.DeviceLinks.keep(ctx, hostKey, installed, side) }
+                }
                 installRemoteSendHelper(binDir, autoSyncRules)
                 handleRemotePushIfAny()
             }

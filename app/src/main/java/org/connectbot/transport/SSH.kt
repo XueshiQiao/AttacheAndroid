@@ -815,6 +815,7 @@ open class SSH : AbsTransport {
                     stream = { command, onChunk -> streamOnce(command, onChunk) },
                     upload = { source, onProgress -> uploadFile(source, onProgress) },
                     download = { remotePath, output, onProgress -> downloadFile(remotePath, output, onProgress) },
+                    side = { command, block -> sideChannel(command, block) },
                     appContext = manager?.applicationContext,
                     hostKey = host?.id?.toString(),
                 )
@@ -927,6 +928,10 @@ open class SSH : AbsTransport {
             this.hostKeyVerifier = TransferHostKeyVerifier(currentHost)
             this.enableCompression = compressionEnabled
             this.ipVersion = if (forwarderPort > 0) IpVersion.IPV4_ONLY else parseIpVersion(currentHost.ipVersion, currentHost.hostname)
+            // The device link lives on this connection for as long as the
+            // main one; a NAT or relay that dropped it silently is found
+            // out by this, not by the next log line minutes later.
+            this.keepAliveIntervalMs = 30_000L
         }
         val transfer = SshClient(config)
         synchronized(transferClients) { transferClients.add(transfer) }
@@ -951,6 +956,33 @@ open class SSH : AbsTransport {
             if (forwarderPort > 0) TailscaleManager.closeForwarder(forwarderPort)
         }
     }
+
+    /**
+     * Attaché: runs [command] on a channel of a second connection to this
+     * host (opened as [withTransferConnection] opens one), for as long as
+     * [block] runs; the device link (org.attache.link) lives here, out of
+     * the way of the chat's channels. False when it could not be opened.
+     */
+    private suspend fun sideChannel(
+        command: String,
+        block: suspend (ReceiveChannel<ByteArray>, suspend (ByteArray) -> Unit, () -> String) -> Unit,
+    ): Boolean = withTransferConnection { side ->
+        val session = side.openSession() ?: return@withTransferConnection false
+        try {
+            if (!session.requestExec(command)) return@withTransferConnection false
+            val err = StringBuilder()
+            kotlinx.coroutines.coroutineScope {
+                val drain = launch {
+                    for (chunk in session.stderr) synchronized(err) { if (err.length < 4096) err.append(chunk.toString(Charsets.UTF_8)) }
+                }
+                block(session.stdout, { bytes -> session.write(bytes) }, { synchronized(err) { err.toString() } })
+                drain.cancel()
+            }
+            true
+        } finally {
+            session.close()
+        }
+    } ?: false
 
     /** A transfer connection accepts only a host key already saved for this
      * host, and says nothing either way: the main connection is the one that
