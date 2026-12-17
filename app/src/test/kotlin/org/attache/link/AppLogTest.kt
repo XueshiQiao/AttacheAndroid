@@ -51,4 +51,23 @@ class AppLogTest {
         assertEquals(listOf("m4"), log.since(3, 1).map { it.msg })
         assertEquals(emptyList<LogEntry>(), log.since(5, 10))
     }
+
+    @Test
+    fun aLineTheAppPutInItselfIsNotTakenAgainFromLogcat() {
+        val log = AppLog()
+        log.addOwn(1, 'I', "SSH", "connected\nsecond line")
+        log.addOwn(2, 'W', "SSH", "twice")
+        log.addOwn(3, 'W', "SSH", "twice")
+        // logcat brings each back, one line of the message at a time.
+        for ((tag, msg) in listOf("SSH" to "connected", "SSH" to "second line", "SSH" to "twice", "SSH" to "twice")) {
+            log.addFromLogcat(9, 'I', tag, msg)
+        }
+        // A third "twice" and another tag's line are new.
+        log.addFromLogcat(10, 'W', "SSH", "twice")
+        log.addFromLogcat(11, 'E', "AndroidRuntime", "FATAL EXCEPTION: main")
+        assertEquals(
+            listOf("connected\nsecond line", "twice", "twice", "twice", "FATAL EXCEPTION: main"),
+            log.since(0, 10).map { it.msg },
+        )
+    }
 }

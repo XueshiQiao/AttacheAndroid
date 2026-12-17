@@ -30,11 +30,15 @@ data class LogEntry(val seq: Long, val t: Long, val level: Char, val tag: String
  * (`DeviceLink`) can send what it has not sent yet, including what happened
  * before that connection was up.
  *
- * It is read from this process's own `logcat` (an app may read its own
- * lines without any permission), not planted as a Timber tree: that way
- * the system's lines about this process (a crash's stack trace, Compose and
- * the framework's warnings) come too. In a build without Timber's debug
- * tree the app's own Timber lines do not reach logcat, and so not here.
+ * Two sources. The app's own Timber lines come straight in ([AppLogTree],
+ * [addOwn]): on the owner's vivo phone (2026-12-17, b152) logcat gave this
+ * process only the system's lines from its first 0.2 s and none of the
+ * app's own, as some phone makers' systems drop an ordinary app's log
+ * lines, and a build without Timber's debug tree writes none to logcat
+ * anyway. The process's own `logcat` (an app may read its own lines
+ * without a permission) brings the rest where the system lets it: the
+ * framework's warnings about this process, a crash's stack trace
+ * ([addFromLogcat], which skips a line the app already put in itself).
  */
 class AppLog(private val capacity: Int = 5000) {
     private val entries = ArrayDeque<LogEntry>()
@@ -43,6 +47,35 @@ class AppLog(private val capacity: Int = 5000) {
 
     /** The [LogEntry.seq] of the newest line; 0 before the first. */
     val latest: StateFlow<Long> = _latest.asStateFlow()
+
+    /** Lines the app put in itself, by tag and line, until logcat brings
+     * each back once (or it falls out, oldest first). */
+    private val own = LinkedHashMap<String, Int>()
+
+    fun addOwn(t: Long, level: Char, tag: String, msg: String) {
+        synchronized(own) {
+            for (line in msg.lineSequence()) {
+                val key = tag + '\u0000' + line
+                own[key] = (own[key] ?: 0) + 1
+            }
+            while (own.size > OWN_REMEMBERED) own.remove(own.keys.first())
+        }
+        add(t, level, tag, msg)
+    }
+
+    /** A line logcat gave; let go when it is one the app put in itself. */
+    fun addFromLogcat(t: Long, level: Char, tag: String, msg: String) {
+        val mine = synchronized(own) {
+            val key = tag + '\u0000' + msg
+            val n = own[key] ?: 0
+            when {
+                n > 1 -> own[key] = n - 1
+                n == 1 -> own.remove(key)
+            }
+            n > 0
+        }
+        if (!mine) add(t, level, tag, msg)
+    }
 
     fun add(t: Long, level: Char, tag: String, msg: String) {
         val seq = synchronized(entries) {
@@ -65,6 +98,17 @@ class AppLog(private val capacity: Int = 5000) {
     companion object {
         /** The process's log. Started once, from the Application. */
         val app = AppLog()
+
+        private const val OWN_REMEMBERED = 2000
+
+        /** How the logcat reader is doing, for `state`. */
+        @Volatile
+        var logcatLines = 0L
+            private set
+
+        @Volatile
+        var logcatStatus = "not started"
+            private set
 
         @Volatile
         private var started = false
@@ -90,7 +134,16 @@ class AppLog(private val capacity: Int = 5000) {
             val prefs = context.applicationContext.getSharedPreferences("attache_app_log", Context.MODE_PRIVATE)
             Thread({
                 readEarlierCrashes(prefs)
-                readLogcat(arrayOf("logcat", "-v", "epoch", "--pid=$pid"))
+                // logcat ending is not expected; if it does, it is started
+                // again after a while, for the life of the process.
+                var wait = 5_000L
+                while (true) {
+                    logcatStatus = "running"
+                    val why = readLogcat(arrayOf("logcat", "-v", "epoch", "--pid=$pid"))
+                    logcatStatus = "ended ($why), again in ${wait / 1000} s"
+                    Thread.sleep(wait)
+                    wait = minOf(wait * 2, 300_000L)
+                }
             }, "AppLog").apply {
                 isDaemon = true
                 start()
@@ -112,7 +165,7 @@ class AppLog(private val capacity: Int = 5000) {
                         if (line.startsWith("--------- beginning of")) continue
                         val (t, lt, msg) = parse(line, 0L)
                         if (t <= seen) continue
-                        app.add(t, lt.first, lt.second, msg)
+                        app.addFromLogcat(t, lt.first, lt.second, msg)
                         newest = maxOf(newest, t)
                     }
                 }
@@ -121,19 +174,40 @@ class AppLog(private val capacity: Int = 5000) {
             }
         }
 
-        private fun readLogcat(command: Array<String>) {
-            try {
-                val p = ProcessBuilder(*command).redirectErrorStream(true).start()
-                p.inputStream.bufferedReader().useLines { lines ->
-                    for (line in lines) {
-                        if (line.startsWith("--------- beginning of")) continue
-                        val (t, lt, msg) = parse(line, System.currentTimeMillis())
-                        app.add(t, lt.first, lt.second, msg)
-                    }
+        /** Reads logcat until it ends; says how it ended. */
+        private fun readLogcat(command: Array<String>): String = try {
+            val p = ProcessBuilder(*command).redirectErrorStream(true).start()
+            p.inputStream.bufferedReader().useLines { lines ->
+                for (line in lines) {
+                    if (line.startsWith("--------- beginning of")) continue
+                    val (t, lt, msg) = parse(line, System.currentTimeMillis())
+                    app.addFromLogcat(t, lt.first, lt.second, msg)
+                    logcatLines++
                 }
-            } catch (e: Exception) {
-                app.add(System.currentTimeMillis(), 'E', "AppLog", "logcat could not be read: ${e.message}")
             }
+            "exit ${p.waitFor()}"
+        } catch (e: Exception) {
+            app.addOwn(System.currentTimeMillis(), 'E', "AppLog", "logcat could not be read: ${e.message}")
+            e.message ?: e.javaClass.simpleName
         }
+    }
+}
+
+/**
+ * Puts the app's Timber lines into [AppLog.app] as they are written. A
+ * DebugTree only for the tag it works out from the caller; it prints
+ * nothing itself.
+ */
+class AppLogTree : timber.log.Timber.DebugTree() {
+    override fun log(priority: Int, tag: String?, message: String, t: Throwable?) {
+        val level = when (priority) {
+            android.util.Log.VERBOSE -> 'V'
+            android.util.Log.DEBUG -> 'D'
+            android.util.Log.INFO -> 'I'
+            android.util.Log.WARN -> 'W'
+            android.util.Log.ERROR -> 'E'
+            else -> 'F'
+        }
+        AppLog.app.addOwn(System.currentTimeMillis(), level, tag.orEmpty(), message)
     }
 }

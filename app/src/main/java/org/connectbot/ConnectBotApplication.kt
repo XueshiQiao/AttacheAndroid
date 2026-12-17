@@ -38,10 +38,17 @@ class ConnectBotApplication : Application() {
     override fun onCreate() {
         super.onCreate()
         timberInitializer.initialize()
+        timber.log.Timber.plant(org.attache.link.AppLogTree())
         org.attache.link.AppLog.start(this)
         org.attache.link.StateParts.put("app") { org.attache.link.DeviceLinks.deviceInfo(this).app }
         org.attache.link.StateParts.put("device") { "${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}, Android ${android.os.Build.VERSION.RELEASE}" }
-        org.attache.link.StateParts.put("log") { org.json.JSONObject().put("buffered", org.attache.link.AppLog.app.size()).put("latest", org.attache.link.AppLog.app.latest.value) }
+        org.attache.link.StateParts.put("log") {
+            org.json.JSONObject()
+                .put("buffered", org.attache.link.AppLog.app.size())
+                .put("latest", org.attache.link.AppLog.app.latest.value)
+                .put("logcat_lines", org.attache.link.AppLog.logcatLines)
+                .put("logcat", org.attache.link.AppLog.logcatStatus)
+        }
         org.attache.link.StateParts.put("screen") { org.attache.link.shownScreen }
         val startedAt = System.currentTimeMillis()
         org.attache.link.StateParts.put("uptime_s") { (System.currentTimeMillis() - startedAt) / 1000 }
