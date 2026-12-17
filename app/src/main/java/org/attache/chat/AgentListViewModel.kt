@@ -46,6 +46,10 @@ data class AgentListUiState(
     val connection: ChatConnection = ChatConnection.CONNECTING,
     val agents: List<AgentPane> = emptyList(),
     val error: String? = null,
+    /** Whether a list has been read: until then an empty one means "not yet",
+     * and the screen says it is reading instead of "No agents" (a flash the
+     * owner saw on every first open, 2026-12-17). */
+    val loaded: Boolean = false,
 )
 
 /** The chat mode's first screen: every agent in tmux, by what it needs. */
@@ -60,6 +64,7 @@ class AgentListViewModel @Inject constructor(
     // What this host's list was when last read, shown at once on return.
     private val agents = MutableStateFlow(AgentDirectory.get(hostId))
     private val pollError = MutableStateFlow<String?>(null)
+    private val loaded = MutableStateFlow(AgentDirectory.has(hostId))
 
     /** The host's window tags, shared with the drawer's copy of the list. */
     val tags = HostTags(hostId, viewModelScope, link.control)
@@ -70,7 +75,8 @@ class AgentListViewModel @Inject constructor(
     val uiState: StateFlow<AgentListUiState> =
         combine(link.hostName, link.connection, agents, link.error, pollError) { host, connection, list, linkError, error ->
             AgentListUiState(host, connection, list, error ?: linkError)
-        }.stateIn(viewModelScope, SharingStarted.Eagerly, AgentListUiState())
+        }.combine(loaded) { state, read -> state.copy(loaded = read) }
+            .stateIn(viewModelScope, SharingStarted.Eagerly, AgentListUiState())
 
     /** Whether the list is on screen. It polls only then: behind a chat page
      * it would run every agent's script on the channel the chat page is
@@ -151,6 +157,7 @@ class AgentListViewModel @Inject constructor(
                 pollError.value = "attache-host could not be installed or run on this host"
             } else {
                 val lines = JsonLines()
+                org.attache.link.Timing.markOnce("host:$hostId", "agents: watch asked for")
                 try {
                     tmux.follow(AttacheHost.watchCommand(cli)) { chunk ->
                         for (line in lines.feed(chunk)) {
@@ -177,8 +184,13 @@ class AgentListViewModel @Inject constructor(
                                 else -> continue
                             }
                             val found = AttacheHost.agentsEvent(event)
+                            if (!loaded.value) {
+                                org.attache.link.Timing.markOnce("host:$hostId", "agents: first list")
+                                org.attache.link.Timing.attr("host:$hostId", "agents", found.size)
+                            }
                             agents.value = found
                             AgentDirectory.put(hostId, found)
+                            loaded.value = true
                             pollError.value = null
                         }
                     }

@@ -40,13 +40,46 @@ data class LogEntry(val seq: Long, val t: Long, val level: Char, val tag: String
  * framework's warnings about this process, a crash's stack trace
  * ([addFromLogcat], which skips a line the app already put in itself).
  */
-class AppLog(private val capacity: Int = 5000, private val perSecond: Int = 50, private val burst: Int = 500) {
+class AppLog(private val capacity: Int = 5000, private val perSecond: Int = 50, private val burst: Int = 500) : PostSource {
+    override val kind = "log"
+
     private val entries = ArrayDeque<LogEntry>()
     private var nextSeq = 1L
     private val _latest = MutableStateFlow(0L)
 
     /** The [LogEntry.seq] of the newest line; 0 before the first. */
-    val latest: StateFlow<Long> = _latest.asStateFlow()
+    override val latest: StateFlow<Long> = _latest.asStateFlow()
+
+    /**
+     * Only warnings and errors go to a host by themselves (the owner, 2026-12-17:
+     * what helps judge and diagnose, not every line); the rest stays here
+     * for `attache-host device call logs`.
+     */
+    override fun batch(after: Long): Pair<Long, org.json.JSONObject?>? {
+        val entries = since(after, POST_LINES)
+        if (entries.isEmpty()) return null
+        val lines = org.json.JSONArray()
+        var bytes = 0
+        var last = after
+        for (e in entries) {
+            last = e.seq
+            if (e.level !in SENT_LEVELS) continue
+            val msg = if (e.msg.length > MAX_MESSAGE) e.msg.take(MAX_MESSAGE) + "…" else e.msg
+            lines.put(org.json.JSONObject().put("t", e.t).put("l", e.level.toString()).put("tag", e.tag).put("msg", msg))
+            bytes += msg.length + e.tag.length + 40
+            if (bytes >= POST_BYTES) break
+        }
+        return last to if (lines.length() == 0) null else org.json.JSONObject().put("lines", lines)
+    }
+
+    /** The newest [n] lines as text, oldest first, at [minLevel] or above. */
+    fun text(n: Int, minLevel: Char = 'V'): String {
+        val rank = "VDIWEF"
+        val floor = rank.indexOf(minLevel).coerceAtLeast(0)
+        val fmt = java.text.SimpleDateFormat("HH:mm:ss.SSS", java.util.Locale.US)
+        val kept = synchronized(entries) { entries.filter { rank.indexOf(it.level) < 0 || rank.indexOf(it.level) >= floor }.takeLast(n) }
+        return kept.joinToString("") { "${fmt.format(java.util.Date(it.t))} ${it.level} ${it.tag}: ${it.msg}\n" }
+    }
 
     /** Lines the app put in itself, by tag and line, until logcat brings
      * each back once (or it falls out, oldest first). */
@@ -129,6 +162,10 @@ class AppLog(private val capacity: Int = 5000, private val perSecond: Int = 50, 
         val app = AppLog()
 
         private const val OWN_REMEMBERED = 2000
+        const val POST_LINES = 500
+        const val POST_BYTES = 256 * 1024
+        const val MAX_MESSAGE = 16 * 1024
+        private val SENT_LEVELS = setOf('W', 'E', 'F', 'A')
 
         /** How the logcat reader is doing, for `state`. */
         @Volatile
@@ -136,11 +173,14 @@ class AppLog(private val capacity: Int = 5000, private val perSecond: Int = 50, 
             private set
 
         @Volatile
-        var logcatStatus = "not started"
+        var logcatStatus = "off"
             private set
 
         @Volatile
         private var started = false
+
+        /** Whether the process's own logcat is read beside the app's lines. */
+        private const val READ_LOGCAT = false
 
         private val EPOCH_LINE = Regex("""^\s*(\d+)\.(\d{1,6})\s+\d+\s+\d+\s+([VDIWEFAS])\s+(.*?)\s*: (.*)$""")
 
@@ -163,8 +203,11 @@ class AppLog(private val capacity: Int = 5000, private val perSecond: Int = 50, 
             val prefs = context.applicationContext.getSharedPreferences("attache_app_log", Context.MODE_PRIVATE)
             Thread({
                 readEarlierCrashes(prefs)
-                // logcat ending is not expected; if it does, it is started
-                // again after a while, for the life of the process.
+                // The system's own lines about this process (logcat) are
+                // not read any more: the owner asked (2026-12-17) for what
+                // helps diagnose, and those were graphics drivers' dumps.
+                // A crash's stack trace is the one kept, above.
+                if (!READ_LOGCAT) return@Thread
                 var wait = 5_000L
                 while (true) {
                     logcatStatus = "running"

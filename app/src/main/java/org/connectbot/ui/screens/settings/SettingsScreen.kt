@@ -804,6 +804,23 @@ fun SettingsScreenContent(
                     onCheckedChange = onBellVibrateChange,
                 )
             }
+
+            item {
+                PreferenceCategory(title = "Diagnostics")
+            }
+
+            item {
+                // Kept by org.attache.link.Diagnostics itself, not in the
+                // settings store: only the device link reads it.
+                val context = LocalContext.current
+                val diagnostics by org.attache.link.Diagnostics.enabled.collectAsState()
+                SwitchPreference(
+                    title = "Send diagnostics to computers",
+                    summary = "How long connecting, opening a chat and moving a file take, and the app's warnings and errors, go to each computer this phone is connected to (attache-host device timings, device logs). Nothing else leaves the phone.",
+                    checked = diagnostics,
+                    onCheckedChange = { org.attache.link.Diagnostics.setEnabled(context, it) },
+                )
+            }
         }
     }
 

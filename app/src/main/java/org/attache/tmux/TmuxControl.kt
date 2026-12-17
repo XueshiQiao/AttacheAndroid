@@ -423,7 +423,13 @@ class TmuxControl(
     /** Says where attache-host is, once: the install on connect does, and a
      * test standing in for it. */
     internal fun cliInstalled(path: String?) {
+        timing { org.attache.link.Timing.mark(it, if (path != null) "attache-host: ready" else "attache-host: not available") }
         cliPath.complete(path)
+    }
+
+    /** The Timing flow of this host's connection, if one is open. */
+    private inline fun timing(block: (String) -> Unit) {
+        hostKey?.let { block("host:$it") }
     }
 
     private val refreshRequests = Channel<Unit>(Channel.CONFLATED)
@@ -453,6 +459,7 @@ class TmuxControl(
                     // command that can stall this channel; only an older
                     // tmux, which attached without it, is sent it here.
                     val flags = send("display-message -p '#{client_flags}'").firstOrNull().orEmpty()
+                    timing { org.attache.link.Timing.mark(it, "tmux -C: first answer") }
                     if ("no-output" !in flags.split(',')) send("refresh-client -f no-output,ignore-size")
                     send(
                         "set-hook -g client-attached \"run-shell -b 'ps -eo pid=,ppid=,command= 2>/dev/null | awk \\\"\\\\\\\$2 == 1 && /tmux.*-C/ && !/attache-mobile-test/ { print \\\\\\\$1 }\\\" | xargs kill -9 2>/dev/null || true'\"",
@@ -500,12 +507,24 @@ class TmuxControl(
                             try {
                                 val displayName = remotePath.trim().substringAfterLast('/').ifBlank { "file" }
                                 _activeDownload.value = FileDownloadProgress(displayName, 0L, 0L)
+                                val timing = "recv:${remotePath.trim()}"
+                                org.attache.link.Timing.start(timing, "receive file")
+                                val began = System.nanoTime()
+                                var bytes = 0L
                                 val received = AttacheFileStorage.receiveRemoteFile(
                                     context = ctx,
                                     control = this@TmuxControl,
                                     remotePath = remotePath,
-                                    onProgress = { progress -> _activeDownload.value = progress },
+                                    onProgress = { progress ->
+                                        bytes = progress.downloadedBytes
+                                        _activeDownload.value = progress
+                                    },
                                 )
+                                val ms = (System.nanoTime() - began) / 1_000_000
+                                org.attache.link.Timing.attr(timing, "bytes", bytes)
+                                org.attache.link.Timing.attr(timing, "speed", org.attache.link.Timing.speed(bytes, ms))
+                                org.attache.link.Timing.attr(timing, "type", displayName.substringAfterLast('.', "none").take(8))
+                                if (received != null) org.attache.link.Timing.end(timing) else org.attache.link.Timing.fail(timing, if (isActive) "not received" else "cancelled")
                                 val token = pendingPushTokensByPath.remove(remotePath)
                                 if (received != null) {
                                     if (!token.isNullOrEmpty()) {
@@ -1000,6 +1019,7 @@ class TmuxControl(
             resolve + "printf 'BIN:%s\\n' \"${d}BIN_DIR\"; printf 'OS:%s\\n' \"$d(uname -s)\"; printf 'ARCH:%s\\n' \"$d(uname -m)\"; " +
                 "printf 'HAVE:%s\\n' \"$d(\"${d}BIN_DIR/attache-host\" version 2>/dev/null)\"",
         ) ?: return null
+        timing { org.attache.link.Timing.mark(it, "attache-host: version checked") }
         fun field(name: String) = probe.lineSequence().firstOrNull { it.startsWith("$name:") }?.substringAfter(':')?.trim().orEmpty()
         val binDir = field("BIN").takeIf { it.startsWith("/") } ?: return null
         val path = "$binDir/attache-host"
@@ -1018,9 +1038,14 @@ class TmuxControl(
                     "mv -f ${q("$path.new")} ${q(path)} && ${q(path)} version",
             )
             if (moved?.contains("\"protocol\"") != true) return null
+            timing {
+                org.attache.link.Timing.mark(it, "attache-host: new build uploaded")
+                org.attache.link.Timing.attr(it, "attache_host_uploaded", "${installed ?: "none"} -> $bundled, ${bytes.size} bytes")
+            }
             Timber.i("attache-host %s installed at %s (was %s)", bundled, path, installed ?: "none")
         }
         val setup = exec("'" + path.replace("'", "'\"'\"'") + "' setup")
+        timing { org.attache.link.Timing.mark(it, "attache-host: setup done") }
         Timber.i("attache-host setup: %s", setup?.trim())
         return path
     }

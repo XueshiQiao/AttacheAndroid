@@ -38,6 +38,9 @@ fun interface LinkCall {
  * ```
  * state   one JSON object: the app, the device, the log buffer, and one
  *         field per [StateParts] entry (the screen shown, the hosts…)
+ * logs    the app's own log as text, the newest n lines (300) at level and
+ *         above ({"n": 500, "level": "I"}); only warnings and errors are
+ *         sent by themselves
  * ```
  */
 object LinkKinds {
@@ -51,6 +54,12 @@ object LinkKinds {
 
     init {
         register("state") { _, write -> write((StateParts.snapshot().toString(2) + "\n").toByteArray()) }
+        // The full log, which stays on the phone: {"n": lines (300), "level": "W"…}.
+        register("logs") { args, write ->
+            val a = args as? JSONObject
+            val level = a?.optString("level")?.firstOrNull() ?: 'V'
+            write(AppLog.app.text(a?.optInt("n", 300) ?: 300, level).toByteArray())
+        }
     }
 }
 

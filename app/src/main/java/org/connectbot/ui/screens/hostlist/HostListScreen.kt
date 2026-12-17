@@ -277,7 +277,10 @@ fun HostListScreen(
         scope.launch(Dispatchers.IO) { HostOpenMode.remember(context, host.id, mode) }
         when (mode) {
             HostOpenMode.Mode.TERMINAL -> onNavigateToConsole(host)
-            HostOpenMode.Mode.CHAT -> onNavigateToChat(host)
+            HostOpenMode.Mode.CHAT -> {
+                org.attache.link.Timing.start("host:${host.id}", "open host")
+                onNavigateToChat(host)
+            }
         }
     }
     var modeChoiceHost by remember { mutableStateOf<Host?>(null) }

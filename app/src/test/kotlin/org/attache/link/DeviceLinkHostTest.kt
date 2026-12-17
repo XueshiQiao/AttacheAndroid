@@ -72,9 +72,13 @@ class DeviceLinkHostTest {
                 stdout.close()
             }.start()
             val log = AppLog()
-            log.add(1_700_000_000_000, 'I', "Test", "before the link")
+            log.add(1_700_000_000_000, 'W', "Test", "before the link")
             StateParts.put("zz_e2e") { "here" }
-            val link = DeviceLink(DeviceInfo("e2e1", "Test phone", "Attaché test"), log)
+            Timing.reset()
+            Timing.start("e2e", "open host")
+            Timing.mark("e2e", "dialling")
+            Timing.end("e2e")
+            val link = DeviceLink(DeviceInfo("e2e1", "Test phone", "Attaché test"), listOf(log, Timing))
             val ended = async(kotlinx.coroutines.Dispatchers.IO) {
                 link.run(stdout) { bytes ->
                     connect.outputStream.write(bytes)
@@ -92,7 +96,7 @@ class DeviceLinkHostTest {
                     throw AssertionError("no $what: the link: $link; connect: $err")
                 }
             }
-            waitFor("the first line") { file.exists() && file.readText().contains("I Test: before the link") }
+            waitFor("the first line") { file.exists() && file.readText().contains("W Test: before the link") }
             log.add(1_700_000_000_500, 'W', "Test", "after")
             waitFor("the second line") { file.readText().contains("W Test: after") }
 
@@ -109,6 +113,12 @@ class DeviceLinkHostTest {
             val (unknownCode, unknown) = run(home, "device", "call", "nothing")
             assertEquals(1, unknownCode)
             assertTrue(unknown, unknown.contains("unknown kind nothing"))
+
+            val timings = File(home, ".local/state/attache/devices/e2e1/timing.jsonl")
+            waitFor("the timing") { timings.exists() }
+            val (tCode, t) = run(home, "device", "timings", "-n", "1")
+            assertEquals(t, 0, tCode)
+            assertTrue(t, t.lines()[0].contains(" open host — ") && t.contains("dialling"))
 
             val (logsCode, logs) = run(home, "device", "logs", "-n", "1")
             assertEquals(0, logsCode)

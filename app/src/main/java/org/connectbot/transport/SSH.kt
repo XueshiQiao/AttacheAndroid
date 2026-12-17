@@ -211,6 +211,10 @@ open class SSH : AbsTransport {
     private var transferPolicy: SshCryptoPolicy? = null
     private val transferClients = mutableSetOf<SshClient>()
 
+    /** The Timing flow this connection's steps go to: `host:<id>`. */
+    @Volatile
+    private var timingKey: String? = null
+
     private val savedPasswordsTried = mutableSetOf<UUID>()
 
     // Advertised methods alone do not mean the server will accept credentials for them.
@@ -796,6 +800,7 @@ open class SSH : AbsTransport {
             var channel: org.connectbot.sshlib.SshSession? = null
             try {
                 channel = client?.openSession() ?: return@launch
+                timingKey?.let { org.attache.link.Timing.mark(it, "tmux -C: channel open") }
                 if (!channel.requestExec(org.attache.tmux.TmuxTrial.controlCommand(target))) {
                     Timber.w("tmux -C exec rejected")
                     return@launch
@@ -1046,7 +1051,10 @@ open class SSH : AbsTransport {
         val command = "P=$quoted; case \"\$P\" in \"~\"/*) P=\"\$HOME/\${P#~/}\" ;; esac; " +
             "if [ ! -f \"\$P\" ]; then echo \"ERR:NOT_FOUND\"; exit 1; fi; " +
             "SIZE=\$(wc -c < \"\$P\" | tr -d ' \\t\\r\\n'); echo \"SIZE:\$SIZE\"; cat \"\$P\""
+        val timing = "recv:$trimmed"
+        org.attache.link.Timing.mark(timing, "transfer connection: opening")
         return withTransferConnection { transfer ->
+            org.attache.link.Timing.mark(timing, "transfer connection: signed in")
             pullFile(transfer, trimmed, command, output, onProgress)
         } ?: false
     }
@@ -1082,6 +1090,7 @@ open class SSH : AbsTransport {
                     }
                     totalBytes = headerLine.removePrefix("SIZE:").trim().toLongOrNull() ?: return false
                     headerParsed = true
+                    org.attache.link.Timing.mark("recv:$trimmed", "first bytes (size known)")
                     onProgress(0L, totalBytes)
                     val remaining = chunk.size - (nlIdx + 1)
                     if (remaining > 0) {
@@ -1286,6 +1295,7 @@ open class SSH : AbsTransport {
             }
 
             sessionOpen = true
+            timingKey?.let { org.attache.link.Timing.mark(it, "ssh: shell open") }
 
             org.attache.tmux.TmuxTrial.targetFor(currentHost.nickname)?.let { target ->
                 openedSession.write((org.attache.tmux.TmuxTrial.attachCommand(target) + "\r").toByteArray())
@@ -1328,6 +1338,9 @@ open class SSH : AbsTransport {
         }
 
         jumpFailureReason = DisconnectReason.IO_ERROR
+        // A connection nobody tapped for (a reconnect) is timed as one too.
+        timingKey = host?.id?.let { "host:$it" }?.also { org.attache.link.Timing.ensure(it, "reconnect host") }
+        timingKey?.let { org.attache.link.Timing.markOnce(it, "ssh: starting") }
         val jumpClient = SshClient(config)
         policyClients[jumpClient] = jumpHost
         synchronized(jumpClients) { jumpClients.add(jumpClient) }
@@ -1557,8 +1570,13 @@ open class SSH : AbsTransport {
             client?.let { policyClients[it] = currentHost }
 
             try {
+                timingKey?.let { org.attache.link.Timing.mark(it, if (attempt == 0) "ssh: dialling" else "ssh: dialling again ($attempt)") }
                 when (val connectResult = client?.connect()) {
                     is ConnectResult.Success -> {
+                        timingKey?.let {
+                            org.attache.link.Timing.mark(it, "ssh: connected (handshake done)")
+                            org.attache.link.Timing.attr(it, "route", if (routedViaTailscale) "tailscale" else "direct")
+                        }
                         lastConnectionInfo = client?.connectionInfo
                         updateLocalIpAddress(client)
                         connectedSuccessfully = true
@@ -1641,6 +1659,7 @@ open class SSH : AbsTransport {
                 currentCoroutineContext().ensureActive()
                 when (result) {
                     is AuthResult.Success -> {
+                        timingKey?.let { org.attache.link.Timing.mark(it, "ssh: signed in") }
                         finishConnection()
                         return
                     }

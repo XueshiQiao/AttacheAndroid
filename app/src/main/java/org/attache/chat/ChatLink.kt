@@ -216,12 +216,17 @@ class ChatLink(
                 // moment; a second startConnection would cancel the first.
                 connectLock.withLock {
                     val existing = terminalManager.bridgesFlow.value.find { it.host.id == hostId }
+                    val key = "host:$hostId"
                     if (existing == null) {
+                        org.attache.link.Timing.markOnce(key, "new connection asked for")
                         if (terminalManager.openConnectionForHostId(hostId) == null) _error.value = "Host not found"
                     } else if ((existing.isDisconnected || existing.transport?.isConnected() != true) &&
                         (force || !existing.isConnecting)
                     ) {
+                        org.attache.link.Timing.markOnce(key, "reconnect asked for")
                         terminalManager.requestReconnect(existing)
+                    } else {
+                        org.attache.link.Timing.markOnce(key, "connection already there")
                     }
                 }
             } catch (e: Exception) {
@@ -251,6 +256,7 @@ class ChatLink(
                     else -> ChatConnection.READY
                 }
                 _control.value = tmux
+                if (state == ChatConnection.READY) org.attache.link.Timing.markOnce("host:$hostId", "chat ready (tmux channel)")
                 if (state == ChatConnection.READY) {
                     retries = 0
                     _lost.value = false

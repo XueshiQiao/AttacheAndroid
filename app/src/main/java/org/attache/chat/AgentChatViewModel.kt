@@ -212,7 +212,14 @@ class AgentChatViewModel @Inject constructor(
 
     @Volatile private var livePath: String? = null
 
+    private fun sendTimingKey(pending: Long) = "send:$hostId:$paneId:$pending"
+
+    /** The Timing flow of opening this page. */
+    val timingKey get() = "chat:$hostId:$paneId"
+
     init {
+        org.attache.link.Timing.ensure(timingKey, "open chat")
+        org.attache.link.Timing.markOnce(timingKey, "page created")
         RecentAgents.visit(hostId, paneId)
         // The row this page was opened from: the list read it moments ago,
         // so the transcript is followed at once rather than after the
@@ -244,6 +251,7 @@ class AgentChatViewModel @Inject constructor(
             link.control.collectLatest { tmux ->
                 control = tmux
                 if (tmux == null) return@collectLatest
+                org.attache.link.Timing.markOnce(timingKey, "chat ready (tmux channel)")
                 coroutineScope {
                     launch { watchPane(tmux) }
                     launch { transcriptPath.collectLatest { path -> follow(tmux, path) } }
@@ -321,6 +329,9 @@ class AgentChatViewModel @Inject constructor(
             anchorKey = state.items.lastOrNull()?.key,
         )
         _uiState.update { it.copy(pending = it.pending + pending, images = emptyList()) }
+        val timing = sendTimingKey(pending.id)
+        org.attache.link.Timing.start(timing, "send message")
+        org.attache.link.Timing.attr(timing, "chars", body.length)
         viewModelScope.launch {
             try {
                 // attache-host types it: copy mode left first, a `/` or `!`
@@ -330,7 +341,9 @@ class AgentChatViewModel @Inject constructor(
                 // Claude's own input box: pasted into a picker, its Enter
                 // would choose something.
                 val result = AttacheHost.send(tmux, paneId, body)
+                org.attache.link.Timing.mark(timing, "typed into the agent (attache-host input)")
                 if (!result.sent) {
+                    org.attache.link.Timing.fail(timing, "refused: ${result.why}")
                     _uiState.update { s ->
                         s.copy(pending = s.pending.filterNot { it.id == pending.id }, notice = AttacheHost.refusal(result.why))
                     }
@@ -338,12 +351,14 @@ class AgentChatViewModel @Inject constructor(
                 }
             } catch (e: Exception) {
                 if (e is CancellationException) currentCoroutineContext().ensureActive()
+                org.attache.link.Timing.fail(timing, e.message ?: "not sent")
                 _uiState.update { s ->
                     s.copy(pending = s.pending.filterNot { it.id == pending.id }, notice = "Not sent: ${e.message}")
                 }
                 return@launch
             }
             delay(CONFIRM_MS)
+            org.attache.link.Timing.end(timing, "not seen in the conversation within ${CONFIRM_MS / 1000} s")
             _uiState.update { s -> s.copy(pending = s.pending.map { if (it.id == pending.id) it.copy(unconfirmed = true) else it }) }
         }
     }
@@ -388,8 +403,15 @@ class AgentChatViewModel @Inject constructor(
             }
             _uiState.update { s -> s.copy(images = s.images + staged.map { (id, picked) -> picked.toPendingAttachment(id) }) }
             for ((id, picked) in staged) {
+                val timing = "upload:$hostId:$id"
+                org.attache.link.Timing.start(timing, "send file")
+                org.attache.link.Timing.attr(timing, "type", picked.name.substringAfterLast('.', "none").take(8))
+                val began = System.nanoTime()
+                var sent = 0L
                 val path = try {
                     tmux.uploadFile(picked.source(app.contentResolver)) { done, total ->
+                        if (sent == 0L && done > 0) org.attache.link.Timing.mark(timing, "first bytes confirmed")
+                        sent = done
                         val fraction = if (total > 0) (done.toFloat() / total).coerceIn(0.02f, 0.99f) else 0.5f
                         _uiState.update { s -> s.copy(images = s.images.map { if (it.id == id) it.copy(progressFraction = fraction) else it }) }
                     }
@@ -397,6 +419,10 @@ class AgentChatViewModel @Inject constructor(
                     if (e is CancellationException) throw e
                     null
                 }
+                val ms = (System.nanoTime() - began) / 1_000_000
+                org.attache.link.Timing.attr(timing, "bytes", sent)
+                org.attache.link.Timing.attr(timing, "speed", org.attache.link.Timing.speed(sent, ms))
+                if (path != null) org.attache.link.Timing.end(timing) else org.attache.link.Timing.fail(timing, "not uploaded")
                 _uiState.update { s ->
                     if (path == null) {
                         s.copy(images = s.images.filterNot { it.id == id }, notice = "Could not upload ${picked.name}")
@@ -578,8 +604,15 @@ class AgentChatViewModel @Inject constructor(
                             continue
                         }
                         when (event.optString("t")) {
-                            "agents" -> onAgent(tmux, AttacheHost.agentsEvent(event).firstOrNull())
-                            "screen" -> onScreen(AttacheHost.screen(event))
+                            "agents" -> {
+                                org.attache.link.Timing.markOnce(timingKey, "pane: first agent row")
+                                onAgent(tmux, AttacheHost.agentsEvent(event).firstOrNull())
+                            }
+
+                            "screen" -> {
+                                org.attache.link.Timing.markOnce(timingKey, "pane: first screen")
+                                onScreen(AttacheHost.screen(event))
+                            }
                         }
                     }
                 }
@@ -748,6 +781,7 @@ class AgentChatViewModel @Inject constructor(
     }
 
     private suspend fun follow(tmux: TmuxControl, path: String?) {
+        if (path != null) org.attache.link.Timing.markOnce(timingKey, "conversation: follow asked for")
         if (path == null || !AttacheHost.isFollowablePath(path)) {
             _uiState.update { it.copy(transcript = if (path == null) TranscriptStatus.LOADING else TranscriptStatus.MISSING) }
             return
@@ -789,11 +823,21 @@ class AgentChatViewModel @Inject constructor(
     }
 
     private fun publish(view: ConversationView) {
+        if (view.items.isNotEmpty() || view.state == TranscriptStatus.LIVE) {
+            if (org.attache.link.Timing.isOpen(timingKey)) org.attache.link.Timing.attr(timingKey, "items", view.items.size)
+            org.attache.link.Timing.markOnce(timingKey, "conversation: first items")
+        }
         if (view.items.isEmpty() && view.state != TranscriptStatus.LIVE) {
             _uiState.update { it.copy(transcript = view.state, items = emptyList(), earlierNotLoaded = false) }
             return
         }
         val items = view.items
+        for (p in _uiState.value.pending) {
+            if (PendingMessages.confirmed(p, items)) {
+                org.attache.link.Timing.mark(sendTimingKey(p.id), "seen in the conversation")
+                org.attache.link.Timing.end(sendTimingKey(p.id))
+            }
+        }
         transcriptStatus = view.status
         val status = currentStatus()
         _uiState.update { s ->

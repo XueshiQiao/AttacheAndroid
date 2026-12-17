@@ -39,6 +39,7 @@ class ConnectBotApplication : Application() {
         super.onCreate()
         timberInitializer.initialize()
         timber.log.Timber.plant(org.attache.link.AppLogTree())
+        org.attache.link.Diagnostics.load(this)
         org.attache.link.AppLog.start(this)
         org.attache.link.StateParts.put("app") { org.attache.link.DeviceLinks.deviceInfo(this).app }
         org.attache.link.StateParts.put("device") { "${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}, Android ${android.os.Build.VERSION.RELEASE}" }
@@ -46,8 +47,8 @@ class ConnectBotApplication : Application() {
             org.json.JSONObject()
                 .put("buffered", org.attache.link.AppLog.app.size())
                 .put("latest", org.attache.link.AppLog.app.latest.value)
-                .put("logcat_lines", org.attache.link.AppLog.logcatLines)
                 .put("logcat", org.attache.link.AppLog.logcatStatus)
+                .put("sending", org.attache.link.Diagnostics.enabled.value)
         }
         org.attache.link.StateParts.put("screen") { org.attache.link.shownScreen }
         val startedAt = System.currentTimeMillis()

@@ -118,4 +118,7 @@ object AgentDirectory {
     }
 
     fun get(host: UUID): List<AgentPane> = byHost[host].orEmpty()
+
+    /** Whether the host's list has been read at all in this process. */
+    fun has(host: UUID): Boolean = byHost.containsKey(host)
 }

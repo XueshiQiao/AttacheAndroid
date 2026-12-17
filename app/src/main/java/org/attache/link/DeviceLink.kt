@@ -24,6 +24,7 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.channels.ReceiveChannel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -42,11 +43,11 @@ data class DeviceInfo(val id: String, val name: String, val app: String)
  * ```
  * the daemon says hello; this answers hello {protocol, device}
  * then, until the connection ends:
- *     the log: every line of [log] after [sentUpTo] goes up as
- *         post {kind: "log", body: {lines: [{t, l, tag, msg}]}},
- *         at most POST_LINES lines or POST_BYTES bytes a post;
- *         [sentUpTo] moves on as each post is written, so a reconnect
- *         carries on where this one stopped
+ *     each of [sources] (the log's warnings and errors, the timings):
+ *         what came after [sentUpTo] for its kind goes up as
+ *         post {kind, body}, one batch at a time; [sentUpTo] moves on
+ *         as each post is written, so a reconnect carries on where this
+ *         one stopped; nothing is posted while [enabled] says no
  *     call {kind, args} on stream M: LinkKinds' answer for the kind,
  *         as data on M, then exit {code: 0}, or exit {why} if it failed
  *         or the kind is unknown
@@ -59,8 +60,10 @@ data class DeviceInfo(val id: String, val name: String, val app: String)
  */
 class DeviceLink(
     private val device: DeviceInfo,
-    private val log: AppLog,
-    @Volatile var sentUpTo: Long = 0L,
+    private val sources: List<PostSource>,
+    /** By kind: the last of each source this host has been sent. */
+    val sentUpTo: MutableMap<String, Long> = java.util.concurrent.ConcurrentHashMap(),
+    private val enabled: () -> Boolean = { true },
 ) {
     /** How the connection ended: "closed", the daemon's bye, or what was wrong. */
     suspend fun run(input: ReceiveChannel<ByteArray>, output: suspend (ByteArray) -> Unit): String = try {
@@ -114,24 +117,22 @@ class DeviceLink(
 
     private suspend fun pumpLog(send: suspend (LinkFrame) -> Unit) {
         while (true) {
-            val entries = log.since(sentUpTo, POST_LINES)
-            if (entries.isEmpty()) {
-                val after = sentUpTo
-                log.latest.first { it > after }
-                continue
+            var moved = false
+            if (enabled()) {
+                for (source in sources) {
+                    val (last, body) = source.batch(sentUpTo[source.kind] ?: 0L) ?: continue
+                    if (body != null) send(LinkFrame.control(0, JSONObject().put("op", "post").put("kind", source.kind).put("body", body)))
+                    sentUpTo[source.kind] = last
+                    moved = true
+                }
             }
-            val lines = JSONArray()
-            var bytes = 0
-            var last = sentUpTo
-            for (e in entries) {
-                val msg = if (e.msg.length > MAX_MESSAGE) e.msg.take(MAX_MESSAGE) + "…" else e.msg
-                lines.put(JSONObject().put("t", e.t).put("l", e.level.toString()).put("tag", e.tag).put("msg", msg))
-                last = e.seq
-                bytes += msg.length + e.tag.length + 40
-                if (bytes >= POST_BYTES) break
+            if (moved) continue
+            // Wait for any source to have more, or for the switch to change.
+            val seen = sources.map { sentUpTo[it.kind] ?: 0L }
+            val flows = sources.map { it.latest } + Diagnostics.enabled.map { if (it) 1L else 0L }.let { listOf(it) }
+            kotlinx.coroutines.flow.combine(flows) { it.toList() }.first { now ->
+                enabled() && sources.indices.any { now[it] > seen[it] }
             }
-            send(LinkFrame.control(0, JSONObject().put("op", "post").put("kind", "log").put("body", JSONObject().put("lines", lines))))
-            sentUpTo = last
         }
     }
 
@@ -154,6 +155,7 @@ class DeviceLink(
                     // remove below can never come first.
                     val job = scope.launch(start = CoroutineStart.LAZY) {
                         val exit = try {
+                            if (!enabled()) throw IllegalStateException("diagnostics are turned off on this phone (Settings)")
                             val call = LinkKinds.find(kind) ?: throw IllegalArgumentException("unknown kind $kind")
                             call.answer(args) { bytes ->
                                 var at = 0
@@ -183,8 +185,6 @@ class DeviceLink(
     }
 
     companion object {
-        const val POST_LINES = 500
-        const val POST_BYTES = 256 * 1024
-        const val MAX_MESSAGE = 16 * 1024
+        const val MAX_MESSAGE = AppLog.MAX_MESSAGE
     }
 }

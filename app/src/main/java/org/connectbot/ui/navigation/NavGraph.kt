@@ -198,6 +198,7 @@ fun ConnectBotNavHost(
                             // to a second copy of it (the owner's call,
                             // 2026-12-10).
                             val paneNumber = agent.paneId.removePrefix("%")
+                            org.attache.link.Timing.start("chat:$chatHostId:${agent.paneId}", "open chat")
                             navController.navigateSafely(
                                 "${NavDestinations.CHAT}/$chatHostId/$paneNumber",
                                 navOptions { popUpTo("${NavDestinations.CHAT}/{${NavArgs.HOST_ID}}") { inclusive = true } },

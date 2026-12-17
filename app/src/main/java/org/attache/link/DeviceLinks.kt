@@ -52,7 +52,7 @@ typealias SideChannel = suspend (
  * the process, so a reconnect sends only what it missed.
  */
 object DeviceLinks {
-    private val sentUpTo = ConcurrentHashMap<String, Long>()
+    private val sentUpTo = ConcurrentHashMap<String, MutableMap<String, Long>>()
 
     /** Each host's link as `state` reports it: up since when, or how the last one ended. */
     private val status = ConcurrentHashMap<String, String>()
@@ -67,17 +67,20 @@ object DeviceLinks {
         var wait = 2_000L
         try {
             while (true) {
-            val link = DeviceLink(device, AppLog.app, sentUpTo[hostKey] ?: 0L)
+            val sent = sentUpTo.getOrPut(hostKey) { ConcurrentHashMap() }
+            val link = DeviceLink(device, listOf(AppLog.app, Timing), sent) { Diagnostics.enabled.value }
+            Timing.start("link:$hostKey", "open device link")
             val started = System.currentTimeMillis()
             var why = "could not open the second connection"
             status[hostKey] = "connecting"
             val opened = side(command) { stdout, write, stderr ->
                 status[hostKey] = "up since ${java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.US).format(java.util.Date())}"
+                Timing.end("link:$hostKey")
                 why = link.run(stdout, write)
                 val err = stderr().trim()
                 if (err.isNotEmpty()) why += " ($err)"
             }
-            sentUpTo[hostKey] = link.sentUpTo
+            if (!opened) Timing.fail("link:$hostKey", "not opened")
             val lasted = System.currentTimeMillis() - started
             Timber.i("device link to host %s ended after %d ms: %s", hostKey, lasted, if (opened) why else "not opened")
             if (lasted > 60_000) wait = 2_000L

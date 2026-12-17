@@ -58,7 +58,8 @@ class DeviceLinkTest {
         }
     }
 
-    private fun linkWith(log: AppLog = AppLog(), sentUpTo: Long = 0) = DeviceLink(device, log, sentUpTo)
+    private fun linkWith(log: AppLog = AppLog(), sentUpTo: Long = 0, enabled: () -> Boolean = { true }) =
+        DeviceLink(device, listOf(log), java.util.concurrent.ConcurrentHashMap(mapOf("log" to sentUpTo)), enabled)
 
     @Test
     fun itAnswersHelloAsADevice() = runBlocking<Unit> {
@@ -98,7 +99,7 @@ class DeviceLinkTest {
     @Test
     fun theLogGoesUpFromWhereTheLastConnectionStopped() = runBlocking<Unit> {
         val log = AppLog()
-        for (i in 1..3) log.add(1_000L + i, 'I', "T", "m$i")
+        for (i in 1..3) log.add(1_000L + i, 'W', "T", "m$i")
         val d = Daemon()
         val link = linkWith(log, sentUpTo = 1)
         val run = async { link.run(d.toDevice, d.output) }
@@ -109,13 +110,13 @@ class DeviceLinkTest {
         assertEquals(2, lines.length())
         assertEquals("m2", lines.getJSONObject(0).getString("msg"))
         assertEquals(1_002L, lines.getJSONObject(0).getLong("t"))
-        assertEquals("I", lines.getJSONObject(0).getString("l"))
+        assertEquals("W", lines.getJSONObject(0).getString("l"))
         assertEquals("T", lines.getJSONObject(0).getString("tag"))
         // A line written later goes up when it comes.
         log.add(2_000, 'E', "X", "later")
         val next = d.nextOp("post").message()!!.getJSONObject("body").getJSONArray("lines")
         assertEquals("later", next.getJSONObject(0).getString("msg"))
-        assertEquals(4L, link.sentUpTo)
+        assertEquals(4L, link.sentUpTo["log"])
         d.toDevice.close()
         assertEquals("closed", withTimeout(5_000) { run.await() })
     }
@@ -123,8 +124,8 @@ class DeviceLinkTest {
     @Test
     fun aLongBacklogGoesInPostsOfAtMostFiveHundredLinesAndLongLinesAreCut() = runBlocking<Unit> {
         val log = AppLog(capacity = 2000, perSecond = 10_000, burst = 10_000)
-        for (i in 1..1200) log.add(i.toLong(), 'D', "T", "x")
-        log.add(0, 'D', "T", "y".repeat(DeviceLink.MAX_MESSAGE + 10))
+        for (i in 1..1200) log.add(i.toLong(), 'E', "T", "x")
+        log.add(0, 'E', "T", "y".repeat(DeviceLink.MAX_MESSAGE + 10))
         val d = Daemon()
         val run = async { linkWith(log).run(d.toDevice, d.output) }
         d.hello()
@@ -213,5 +214,77 @@ class DeviceLinkTest {
         assertEquals(7, s.getInt("zz_test"))
         assertTrue(s.isNull("zz_null"))
         assertEquals("failed: gone", s.getString("zz_fails"))
+    }
+
+    @Test
+    fun onlyWarningsAndErrorsGoUpByThemselves() = runBlocking<Unit> {
+        val log = AppLog()
+        log.add(1, 'I', "T", "info")
+        log.add(2, 'D', "T", "debug")
+        log.add(3, 'W', "T", "warning")
+        log.add(4, 'E', "T", "error")
+        val d = Daemon()
+        val link = linkWith(log)
+        val run = async { link.run(d.toDevice, d.output) }
+        d.hello()
+        val lines = d.nextOp("post").message()!!.getJSONObject("body").getJSONArray("lines")
+        assertEquals(listOf("warning", "error"), (0 until lines.length()).map { lines.getJSONObject(it).getString("msg") })
+        // An info line alone sends nothing, but is counted as looked at.
+        log.add(5, 'I', "T", "quiet")
+        log.add(6, 'E', "T", "loud")
+        val next = d.nextOp("post").message()!!.getJSONObject("body").getJSONArray("lines")
+        assertEquals(listOf("loud"), (0 until next.length()).map { next.getJSONObject(it).getString("msg") })
+        assertEquals(6L, link.sentUpTo["log"])
+        d.toDevice.close()
+        run.await()
+    }
+
+    @Test
+    fun switchedOffNothingIsPostedAndCallsAreRefused() = runBlocking<Unit> {
+        val log = AppLog()
+        log.add(1, 'E', "T", "error")
+        val d = Daemon()
+        val run = async { linkWith(log, enabled = { false }).run(d.toDevice, d.output) }
+        d.hello()
+        d.nextOp("hello")
+        d.send(LinkFrame.control(0x8000_0001L, JSONObject().put("op", "call").put("kind", "state")))
+        val exit = d.next()
+        assertEquals("exit", exit.op())
+        assertTrue(exit.message().toString(), exit.message()!!.getString("why").startsWith("diagnostics are turned off"))
+        d.toDevice.close()
+        run.await()
+    }
+
+    @Test
+    fun timingsGoUpAsTheirOwnKind() = runBlocking<Unit> {
+        Timing.reset()
+        Timing.start("t:1", "open host")
+        Timing.mark("t:1", "dialling")
+        Timing.end("t:1")
+        val d = Daemon()
+        val link = DeviceLink(device, listOf(AppLog(), Timing))
+        val run = async { link.run(d.toDevice, d.output) }
+        d.hello()
+        val post = d.nextOp("post").message()!!
+        assertEquals("timing", post.getString("kind"))
+        val flow = post.getJSONObject("body").getJSONArray("flows").getJSONObject(0)
+        assertEquals("open host", flow.getString("name"))
+        assertEquals("dialling", flow.getJSONArray("steps").getJSONObject(0).getString("step"))
+        d.toDevice.close()
+        run.await()
+    }
+
+    @Test
+    fun theLogsCallGivesTheFullLogAsText() = runBlocking<Unit> {
+        AppLog.app.add(1_700_000_000_000, 'D', "Probe", "only here")
+        val d = Daemon()
+        val run = async { linkWith().run(d.toDevice, d.output) }
+        d.hello()
+        d.nextOp("hello")
+        d.send(LinkFrame.control(0x8000_0002L, JSONObject().put("op", "call").put("kind", "logs").put("args", JSONObject().put("n", 5))))
+        val text = String(d.next().bytes)
+        assertTrue(text, text.trimEnd().endsWith("D Probe: only here"))
+        d.toDevice.close()
+        run.await()
     }
 }

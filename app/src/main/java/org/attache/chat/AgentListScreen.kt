@@ -154,6 +154,16 @@ fun AgentListScreen(
         terminalManager?.let { viewModel.setTerminalManager(it) }
     }
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    // "Open host" ends when the list is on screen: the frame after it was
+    // composed.
+    LaunchedEffect(state.loaded && state.connection == ChatConnection.READY) {
+        if (state.loaded && state.connection == ChatConnection.READY) {
+            androidx.compose.runtime.withFrameNanos { }
+            val key = "host:${viewModel.hostId}"
+            org.attache.link.Timing.mark(key, "list drawn")
+            org.attache.link.Timing.end(key)
+        }
+    }
     LifecycleStartEffect(viewModel) {
         viewModel.setShown(true)
         onStopOrDispose { viewModel.setShown(false) }
@@ -288,7 +298,9 @@ fun AgentListScreen(
                     action = "Reconnect" to viewModel::reconnect,
                 )
 
-                ChatConnection.READY -> AgentPanel(
+                ChatConnection.READY -> if (!state.loaded) {
+                    CenteredMessage(state.error ?: "Reading the agents…", progress = state.error == null)
+                } else AgentPanel(
                     agents = state.agents,
                     tags = tagState,
                     usage = usage,
@@ -306,6 +318,8 @@ fun AgentListScreen(
 }
 
 private fun subtitle(state: AgentListUiState): String = when (state.connection) {
+    ChatConnection.READY if !state.loaded -> "Reading…"
+
     ChatConnection.READY -> {
         val waiting = state.agents.count { it.phase == AgentPhase.NEEDS_YOU }
         val total = "${state.agents.size} agent" + if (state.agents.size == 1) "" else "s"

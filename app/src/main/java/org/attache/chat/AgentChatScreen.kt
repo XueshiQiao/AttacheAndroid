@@ -193,6 +193,16 @@ fun AgentChatScreen(
         terminalManager?.let { viewModel.setTerminalManager(it) }
     }
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    // "Open chat" ends the frame after the conversation (or why there is
+    // none) is on screen.
+    val shownSomething = state.items.isNotEmpty() || state.transcript != TranscriptStatus.LOADING
+    LaunchedEffect(shownSomething) {
+        if (shownSomething) {
+            androidx.compose.runtime.withFrameNanos { }
+            org.attache.link.Timing.mark(viewModel.timingKey, "conversation drawn")
+            org.attache.link.Timing.end(viewModel.timingKey, if (state.items.isNotEmpty()) "done" else "shown: ${state.transcript}")
+        }
+    }
     var showAppearance by remember { mutableStateOf(false) }
     var showStatus by remember { mutableStateOf(false) }
     if (showStatus) {
