@@ -70,4 +70,15 @@ class AppLogTest {
             log.since(0, 10).map { it.msg },
         )
     }
+
+    @Test
+    fun moreThanTheLimitInASecondIsCountedNotKept() {
+        val log = AppLog(perSecond = 3)
+        for (i in 1..10) log.add(i.toLong(), 'D', "sshlib", "packet $i", now = 5_000)
+        log.add(11, 'I', "T", "next second", now = 6_000)
+        assertEquals(
+            listOf("packet 1", "packet 2", "packet 3", "7 lines in a second over 3 were not kept", "next second"),
+            log.since(0, 20).map { it.msg },
+        )
+    }
 }

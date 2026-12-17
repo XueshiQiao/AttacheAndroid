@@ -40,7 +40,7 @@ data class LogEntry(val seq: Long, val t: Long, val level: Char, val tag: String
  * framework's warnings about this process, a crash's stack trace
  * ([addFromLogcat], which skips a line the app already put in itself).
  */
-class AppLog(private val capacity: Int = 5000) {
+class AppLog(private val capacity: Int = 5000, private val perSecond: Int = 50) {
     private val entries = ArrayDeque<LogEntry>()
     private var nextSeq = 1L
     private val _latest = MutableStateFlow(0L)
@@ -77,7 +77,39 @@ class AppLog(private val capacity: Int = 5000) {
         if (!mine) add(t, level, tag, msg)
     }
 
-    fun add(t: Long, level: Char, tag: String, msg: String) {
+    private var second = 0L
+    private var inSecond = 0
+    private var dropped = 0
+
+    /**
+     * Keeps a line, at most [perSecond] a second: anything that logs once
+     * per packet it sends would otherwise feed its own link. That happened
+     * in b153 — sshlib's debug lines, about 800 a second, each sent to the
+     * host as more packets. What is let go is counted, and the count is
+     * kept as a line of its own when the next second begins.
+     */
+    fun add(t: Long, level: Char, tag: String, msg: String, now: Long = System.currentTimeMillis()) {
+        val note = synchronized(entries) {
+            val s = now / 1000
+            var note: Int? = null
+            if (s != second) {
+                if (dropped > 0) note = dropped
+                second = s
+                inSecond = 0
+                dropped = 0
+            }
+            inSecond++
+            if (inSecond > perSecond) {
+                dropped++
+                return
+            }
+            note
+        }
+        if (note != null) keep(now, 'W', "AppLog", "$note lines in a second over $perSecond were not kept")
+        keep(t, level, tag, msg)
+    }
+
+    private fun keep(t: Long, level: Char, tag: String, msg: String) {
         val seq = synchronized(entries) {
             val e = LogEntry(nextSeq++, t, level, tag, msg)
             entries.addLast(e)
@@ -199,6 +231,10 @@ class AppLog(private val capacity: Int = 5000) {
  * nothing itself.
  */
 class AppLogTree : timber.log.Timber.DebugTree() {
+    /** Info and above, as LocalTree keeps: sshlib's debug lines (one per
+     * packet) and the app's own are left out. */
+    override fun isLoggable(tag: String?, priority: Int): Boolean = priority >= android.util.Log.INFO
+
     override fun log(priority: Int, tag: String?, message: String, t: Throwable?) {
         val level = when (priority) {
             android.util.Log.VERBOSE -> 'V'

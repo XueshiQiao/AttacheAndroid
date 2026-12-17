@@ -122,7 +122,7 @@ class DeviceLinkTest {
 
     @Test
     fun aLongBacklogGoesInPostsOfAtMostFiveHundredLinesAndLongLinesAreCut() = runBlocking<Unit> {
-        val log = AppLog(capacity = 2000)
+        val log = AppLog(capacity = 2000, perSecond = 10_000)
         for (i in 1..1200) log.add(i.toLong(), 'D', "T", "x")
         log.add(0, 'D', "T", "y".repeat(DeviceLink.MAX_MESSAGE + 10))
         val d = Daemon()

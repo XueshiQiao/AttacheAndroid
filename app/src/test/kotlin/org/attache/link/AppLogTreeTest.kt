@@ -31,6 +31,7 @@ class AppLogTreeTest {
         Timber.plant(tree)
         try {
             val before = AppLog.app.latest.value
+            Timber.tag("sshlib").d("Writing packet type 94")
             Timber.tag("Link").w("down: %s", "closed")
             Timber.tag("Link").e(IllegalStateException("boom"), "failed")
             val got = AppLog.app.since(before, 10)
