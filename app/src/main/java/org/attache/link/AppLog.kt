@@ -40,7 +40,7 @@ data class LogEntry(val seq: Long, val t: Long, val level: Char, val tag: String
  * framework's warnings about this process, a crash's stack trace
  * ([addFromLogcat], which skips a line the app already put in itself).
  */
-class AppLog(private val capacity: Int = 5000, private val perSecond: Int = 50) {
+class AppLog(private val capacity: Int = 5000, private val perSecond: Int = 50, private val burst: Int = 500) {
     private val entries = ArrayDeque<LogEntry>()
     private var nextSeq = 1L
     private val _latest = MutableStateFlow(0L)
@@ -77,35 +77,32 @@ class AppLog(private val capacity: Int = 5000, private val perSecond: Int = 50) 
         if (!mine) add(t, level, tag, msg)
     }
 
-    private var second = 0L
-    private var inSecond = 0
+    /** Lines that may be kept now: up to [burst], refilled at [perSecond]. */
+    private var allowance = burst.toDouble()
+    private var lastRefill = -1L
     private var dropped = 0
 
     /**
-     * Keeps a line, at most [perSecond] a second: anything that logs once
-     * per packet it sends would otherwise feed its own link. That happened
-     * in b153 — sshlib's debug lines, about 800 a second, each sent to the
-     * host as more packets. What is let go is counted, and the count is
-     * kept as a line of its own when the next second begins.
+     * Keeps a line, [perSecond] a second over time with [burst] at once:
+     * anything that logs once per packet it sends would otherwise feed its
+     * own link. That happened in b153 — sshlib's debug lines, about 800 a
+     * second, each sent to the host as more packets. A flat 50 a second
+     * (b154) also cut the hundred lines of a connection being opened, so
+     * a burst is allowed. What is let go is counted, and the count is kept
+     * as a line of its own once lines are kept again.
      */
     fun add(t: Long, level: Char, tag: String, msg: String, now: Long = System.currentTimeMillis()) {
         val note = synchronized(entries) {
-            val s = now / 1000
-            var note: Int? = null
-            if (s != second) {
-                if (dropped > 0) note = dropped
-                second = s
-                inSecond = 0
-                dropped = 0
-            }
-            inSecond++
-            if (inSecond > perSecond) {
+            if (lastRefill >= 0) allowance = minOf(burst.toDouble(), allowance + (now - lastRefill) * perSecond / 1000.0)
+            lastRefill = now
+            if (allowance < 1) {
                 dropped++
                 return
             }
-            note
+            allowance -= 1
+            dropped.takeIf { it > 0 }.also { dropped = 0 }
         }
-        if (note != null) keep(now, 'W', "AppLog", "$note lines in a second over $perSecond were not kept")
+        if (note != null) keep(now, 'W', "AppLog", "$note lines over $perSecond a second were not kept")
         keep(t, level, tag, msg)
     }
 

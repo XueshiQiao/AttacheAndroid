@@ -72,13 +72,18 @@ class AppLogTest {
     }
 
     @Test
-    fun moreThanTheLimitInASecondIsCountedNotKept() {
-        val log = AppLog(perSecond = 3)
-        for (i in 1..10) log.add(i.toLong(), 'D', "sshlib", "packet $i", now = 5_000)
-        log.add(11, 'I', "T", "next second", now = 6_000)
+    fun aBurstIsKeptAndWhatRunsOnPastTheRateIsCounted() {
+        val log = AppLog(perSecond = 10, burst = 5)
+        // Five at once: the burst.
+        for (i in 1..8) log.add(i.toLong(), 'D', "sshlib", "packet $i", now = 1_000)
+        // 300 ms later three more may be kept; the first of them says what was lost.
+        log.add(9, 'I', "T", "later", now = 1_300)
         assertEquals(
-            listOf("packet 1", "packet 2", "packet 3", "7 lines in a second over 3 were not kept", "next second"),
+            listOf("packet 1", "packet 2", "packet 3", "packet 4", "packet 5", "3 lines over 10 a second were not kept", "later"),
             log.since(0, 20).map { it.msg },
         )
+        // A quiet minute fills it up to the burst again, not past it.
+        for (i in 1..7) log.add(i.toLong(), 'D', "x", "q$i", now = 61_300)
+        assertEquals(listOf("q1", "q2", "q3", "q4", "q5"), log.since(0, 50).map { it.msg }.filter { it.startsWith("q") })
     }
 }
