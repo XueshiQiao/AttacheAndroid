@@ -1338,9 +1338,6 @@ open class SSH : AbsTransport {
         }
 
         jumpFailureReason = DisconnectReason.IO_ERROR
-        // A connection nobody tapped for (a reconnect) is timed as one too.
-        timingKey = host?.id?.let { "host:$it" }?.also { org.attache.link.Timing.ensure(it, "reconnect host") }
-        timingKey?.let { org.attache.link.Timing.markOnce(it, "ssh: starting") }
         val jumpClient = SshClient(config)
         policyClients[jumpClient] = jumpHost
         synchronized(jumpClients) { jumpClients.add(jumpClient) }
@@ -1511,6 +1508,9 @@ open class SSH : AbsTransport {
         keyUseDecisions.clear()
         loginCancelled = false
         jumpFailureReason = DisconnectReason.IO_ERROR
+        // A connection nobody tapped for (a reconnect) is timed as one too.
+        timingKey = host?.id?.let { "host:$it" }?.also { org.attache.link.Timing.ensure(it, "reconnect host") }
+        timingKey?.let { org.attache.link.Timing.markOnce(it, "ssh: starting") }
         val currentHost = host ?: return
 
         val jumpHosts = try {
