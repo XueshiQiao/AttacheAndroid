@@ -303,14 +303,14 @@ fun HostListScreen(
         uiState = uiState,
         makingShortcut = makingShortcut,
         onNavigateToConsole = { host ->
-            if (TmuxTrial.targetFor(host.nickname) != null) {
+            if (TmuxTrial.targetFor(host) != null) {
                 val last = lastModes[host.id]
                 if (last != null) openAs(host, last) else modeChoiceHost = host
             } else {
                 onNavigateToConsole(host)
             }
         },
-        isTmuxHost = { host -> TmuxTrial.targetFor(host.nickname) != null },
+        isTmuxHost = { host -> TmuxTrial.targetFor(host) != null },
         lastMode = { host -> lastModes[host.id] },
         onOpenAs = openAs,
         onSelectShortcut = { host -> shortcutHost = host },

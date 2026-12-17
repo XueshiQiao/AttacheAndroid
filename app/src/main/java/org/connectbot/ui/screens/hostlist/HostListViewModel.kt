@@ -244,10 +244,20 @@ class HostListViewModel @Inject constructor(
     fun duplicateHost(host: Host) {
         viewModelScope.launch {
             try {
+                // A name no host of the same group has: the database keeps
+                // nicknames unique per group, and a second copy of the same
+                // host failed with SQLite's own words (2026-12-17). A few
+                // random letters, the owner's choice, drawn again if taken.
+                val taken = repository.getHosts().filter { it.repositoryId == host.repositoryId }.map { it.nickname }.toSet()
+                val nickname = copyName(taken) { suffix ->
+                    // A translation without the suffix's place gets it after.
+                    context.getString(R.string.host_duplicate_nickname, host.nickname, suffix)
+                        .let { if (suffix in it) it else "$it $suffix" }
+                }
                 // Create new host with reset fields
                 val newHost = host.copy(
                     id = UUID.randomUUID(),
-                    nickname = context.getString(R.string.host_duplicate_nickname, host.nickname),
+                    nickname = nickname,
                     lastConnect = 0,
                     hostKeyAlgo = null,
                 )
@@ -379,4 +389,17 @@ internal fun SessionAttentionState.connectionState(): ConnectionState = when {
     unreadOutput -> ConnectionState.UNREAD_OUTPUT
     acknowledged -> ConnectionState.UNKNOWN
     else -> ConnectionState.DISCONNECTED
+}
+
+/** A name [named] makes from four random letters and digits, not in [taken]. */
+internal fun copyName(taken: Set<String>, random: () -> String = ::randomSuffix, named: (String) -> String): String {
+    while (true) {
+        val name = named(random())
+        if (name !in taken) return name
+    }
+}
+
+private fun randomSuffix(): String {
+    val chars = "abcdefghijkmnpqrstuvwxyz23456789"
+    return (1..4).map { chars[kotlin.random.Random.nextInt(chars.length)] }.joinToString("")
 }

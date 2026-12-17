@@ -92,4 +92,24 @@ class TimingTest {
         assertEquals("2.50 MB/s", Timing.speed(5_000_000, 2_000))
         assertEquals("?", Timing.speed(1, 0))
     }
+
+    @Test
+    fun anotherClocksEventsArePlacedByTheirTime() {
+        Timing.start("host:1", "open host")
+        now = 100
+        Timing.mark("host:1", "ssh: dialling")
+        now = 900
+        Timing.mark("host:1", "ssh: connected (handshake done)")
+        val start = Timing.startWall("host:1")!!
+        Timing.markAt("host:1", "tsnet: tsnet started", start - 1500)
+        Timing.markAt("host:1", "tsnet: dial done in 600 ms", start + 850)
+        Timing.end("host:1")
+        val steps = flows()!!.getJSONObject(0).getJSONArray("steps")
+        val got = (0 until steps.length()).map { steps.getJSONObject(it).let { s -> s.getString("step") to s.getLong("ms") } }
+        assertEquals(
+            listOf("tsnet: tsnet started" to -1500L, "ssh: dialling" to 100L, "tsnet: dial done in 600 ms" to 850L, "ssh: connected (handshake done)" to 900L),
+            got,
+        )
+        assertNull(Timing.startWall("host:1"))
+    }
 }

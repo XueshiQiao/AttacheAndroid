@@ -1318,7 +1318,7 @@ open class SSH : AbsTransport {
             sessionOpen = true
             timingKey?.let { org.attache.link.Timing.mark(it, "ssh: shell ready (pty and shell granted)") }
 
-            org.attache.tmux.TmuxTrial.targetFor(currentHost.nickname)?.let { target ->
+            org.attache.tmux.TmuxTrial.targetFor(currentHost)?.let { target ->
                 openedSession.write((org.attache.tmux.TmuxTrial.attachCommand(target) + "\r").toByteArray())
                 startTmuxControl(target)
             }
@@ -1559,7 +1559,8 @@ open class SSH : AbsTransport {
         transferPolicy = policy
         timingKey?.let { org.attache.link.Timing.mark(it, "ssh: crypto policy read") }
         val (dialHost, dialPort) = if (transportFactory == null) {
-            resolveDialEndpoint(currentHost)
+            val key = timingKey
+            if (key == null) resolveDialEndpoint(currentHost) else withContext(org.attache.link.TimingContext(key, "tailscale")) { resolveDialEndpoint(currentHost) }
         } else {
             currentHost.hostname to currentHost.port
         }
@@ -1599,7 +1600,17 @@ open class SSH : AbsTransport {
                 timingKey?.let { org.attache.link.Timing.mark(it, if (attempt == 0) "ssh: dialling" else "ssh: dialling again ($attempt)") }
                 when (val connectResult = client?.connect()) {
                     is ConnectResult.Success -> {
-                        timingKey?.let { org.attache.link.Timing.mark(it, "ssh: connected (handshake done)") }
+                        timingKey?.let { key ->
+                            org.attache.link.Timing.mark(key, "ssh: connected (handshake done)")
+                            // tsnet's side of it, from a minute before the tap: its
+                            // start, state changes, the dial and the path it took.
+                            if (routedViaTailscale) {
+                                val since = (org.attache.link.Timing.startWall(key) ?: 0L) - 60_000L
+                                for ((t, what) in TailscaleManager.events()) {
+                                    if (t >= since) org.attache.link.Timing.markAt(key, "tsnet: $what", t)
+                                }
+                            }
+                        }
                         lastConnectionInfo = client?.connectionInfo
                         updateLocalIpAddress(client)
                         connectedSuccessfully = true

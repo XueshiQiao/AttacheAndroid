@@ -283,7 +283,7 @@ class MainActivity : AppCompatActivity() {
                         val manager = (appUiState as AppUiState.Ready).terminalManager
                         val existingBridge = manager.bridgesFlow.value.firstOrNull {
                             it.tmuxControl.value != null ||
-                                org.attache.tmux.TmuxTrial.targetFor(it.host.nickname) != null
+                                org.attache.tmux.TmuxTrial.targetFor(it.host) != null
                         } ?: manager.bridgesFlow.value.firstOrNull()
                         if (existingBridge != null) {
                             runCatching { navController.navigateToConsole(existingBridge.host.id) }
@@ -294,7 +294,7 @@ class MainActivity : AppCompatActivity() {
                                     manager.hostRepository.getHosts()
                                 }
                                 val targetHost = hosts.firstOrNull {
-                                    org.attache.tmux.TmuxTrial.targetFor(it.nickname) != null
+                                    org.attache.tmux.TmuxTrial.targetFor(it) != null
                                 } ?: hosts.firstOrNull()
                                 if (targetHost != null) {
                                     // Navigate directly to ConsoleScreen by hostId so ConsoleViewModel.ensureBridgeExists()

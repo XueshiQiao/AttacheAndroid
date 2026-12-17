@@ -111,6 +111,18 @@ object Timing : PostSource {
         }
     }
 
+    /** A step that happened at [wallMs] (another clock's event: tsnet's),
+     * placed by its time; before the flow's start it is negative. */
+    fun markAt(key: String, step: String, wallMs: Long) {
+        synchronized(open) {
+            val f = open[key] ?: return
+            f.steps += step to (wallMs - f.startWall)
+        }
+    }
+
+    /** When the flow under [key] started, by the wall clock; null if none is open. */
+    fun startWall(key: String): Long? = synchronized(open) { open[key]?.startWall }
+
     fun attr(key: String, name: String, value: Any) {
         synchronized(open) { open[key]?.attrs?.put(name, value) }
     }
@@ -140,7 +152,8 @@ object Timing : PostSource {
     private fun finish(f: Flow, outcome: String) {
         val total = (monoNs() - f.startNs) / 1_000_000
         val steps = JSONArray()
-        for ((step, ms) in f.steps) steps.put(JSONObject().put("step", step).put("ms", ms))
+        // In time order: events of another clock are added after the fact.
+        for ((step, ms) in f.steps.sortedBy { it.second }) steps.put(JSONObject().put("step", step).put("ms", ms))
         val flow = JSONObject().put("name", f.name).put("start", f.startWall).put("outcome", outcome).put("total_ms", total).put("steps", steps)
         f.label?.let { flow.put("label", it) }
         if (f.attrs.isNotEmpty()) flow.put("attrs", JSONObject(f.attrs as Map<*, *>))

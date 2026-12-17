@@ -34,6 +34,9 @@ object TsnetNative {
     @JvmStatic
     external fun nativeStatusJson(): String
 
+    /** tsnet's own log, its last lines (tsnet-bridge `logTail`). */
+    external fun nativeLogTail(): String
+
     @JvmStatic
     external fun nativeOpenTcpForwarder(targetHost: String, targetPort: Int): Int
 

@@ -233,6 +233,39 @@ need "send file" "upload: channel open" "upload: command started" "first bytes c
 need "receive file" "download started" "transfer connection: opening" "transfer connection: signed in" "first bytes (size known)"
 need "open device link"
 
+# --- a copy of the host: random letters in its name, tmux all the same -----
+# The copy's name no longer reads "tmux …", so it gets the default target:
+# the session used last; sshd's TMUX keeps its bare tmux on the test server.
+"$ADB" shell am force-stop "$PKG"
+"$ADB" shell am start -n "$PKG/org.connectbot.ui.MainActivity" >/dev/null
+seek "\|$NICK\|" 30 >/dev/null
+ROW_Y=$(ui | grep -F "|$NICK|" | head -1 | cut -d' ' -f2 | cut -d'|' -f1)
+OPT=$(ui | grep -F '|Host options|' | awk -v y="$ROW_Y" -F'[ |]' '{d = $2 - y; if (d < 0) d = -d; print d, $1, $2}' | sort -n | head -1 | cut -d' ' -f2-)
+if [ -n "$OPT" ]; then "$ADB" shell input tap $OPT; fi
+if tap '\|Duplicate host\|' 10; then
+    if COPY=$(ui | grep -F "|$NICK (copy " | head -1 | cut -d'|' -f2) && [ -n "$COPY" ] || { sleep 2; COPY=$(ui | grep -F "|$NICK (copy " | head -1 | cut -d'|' -f2); [ -n "$COPY" ]; }; then
+        if [[ "$COPY" =~ \(copy\ [a-z2-9]{4}\)$ ]]; then say "ok   the copy is named with four random letters"; else say "FAIL the copy is named: $COPY"; FAILED=$((FAILED + 1)); fi
+        # A copy starts without the host key (ConnectBot's own rule: the
+        # person confirms it once); the test confirms it for it.
+        "$ADB" shell am force-stop "$PKG"
+        db "insert into known_hosts (id, host_id, hostname, port, host_key_algo, host_key) select '$(uuidgen | tr 'A-Z' 'a-z')', (select id from hosts where nickname = '$COPY'), hostname, port, host_key_algo, host_key from known_hosts where port = $PORT limit 1"
+        "$ADB" shell am start -n "$PKG/org.connectbot.ui.MainActivity" >/dev/null
+        tap "\|$(printf '%s' "$COPY" | sed 's/[][()*.^$|+?{}\\]/\\&/g')\|" 20
+        # A copy is opened for the first time: the mode chooser.
+        if at=$(seek '\|Chat \(experimental\)\|' 5); then "$ADB" shell input tap $at; fi
+        if seek '\|2 agents\|' 60 >/dev/null; then say "ok   a host not named tmux still attaches to tmux"; else
+            say "FAIL the copy's chat did not list the agents; screenshot: ${TMPDIR:-/tmp}/attache-copy-fail.png"
+            "$ADB" exec-out screencap -p > "${TMPDIR:-/tmp}/attache-copy-fail.png"; FAILED=$((FAILED + 1)); fi
+    else
+        say "FAIL no copy appeared"; FAILED=$((FAILED + 1))
+    fi
+else
+    say "FAIL no Duplicate host in the host's menu"; FAILED=$((FAILED + 1))
+fi
+"$ADB" shell am force-stop "$PKG"
+# Its known host goes too (the shell's sqlite3 does not cascade).
+db "delete from known_hosts where host_id in (select id from hosts where nickname like '$NICK (copy %'); delete from hosts where nickname like '$NICK (copy %'"
+
 # --- a computer without attache-host: the list says what to install ---------
 "$ADB" shell am force-stop "$PKG"
 h daemon stop >/dev/null 2>&1

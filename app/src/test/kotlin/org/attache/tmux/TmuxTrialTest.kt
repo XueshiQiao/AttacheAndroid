@@ -17,7 +17,10 @@
 
 package org.attache.tmux
 
+import org.connectbot.data.entity.Host
 import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Test
@@ -43,9 +46,65 @@ class TmuxTrialTest {
         if (tmux != null) ProcessBuilder(tmux, "-L", socket, "kill-server").redirectErrorStream(true).start().waitFor()
     }
 
+    /** A command on the test server, which is started with -f /dev/null so
+     * it never loads the person's ~/.tmux.conf (and its resurrect). */
+    private fun t(vararg args: String): String {
+        val p = ProcessBuilder(tmux!!, "-L", socket, "-f", "/dev/null", *args).redirectErrorStream(true).start()
+        return p.inputStream.bufferedReader().readText().also { p.waitFor() }
+    }
+
+    /** /bin/sh running [script] with a bare `tmux` sent to the test server. */
+    private fun sh(script: String, tmuxEnv: String, stdin: String = ""): String {
+        val pb = ProcessBuilder("/bin/sh", "-c", "export PATH=${File(tmux!!).parent}:/usr/bin:/bin; $script").redirectErrorStream(true)
+        pb.environment()["TMUX"] = tmuxEnv
+        val p = pb.start()
+        p.outputStream.write(stdin.toByteArray())
+        p.outputStream.flush()
+        if (stdin.isNotEmpty()) Thread.sleep(1_500)
+        p.outputStream.close()
+        return p.inputStream.bufferedReader().readText().also { p.waitFor() }
+    }
+
+    @Test
+    fun everySshHostAttachesWhateverItsName() {
+        assertEquals(TmuxTrial.Target(null, "Dev"), TmuxTrial.targetFor(Host(nickname = "tmux Dev", hostname = "h")))
+        assertEquals(TmuxTrial.Target("x", "probe"), TmuxTrial.targetFor(Host(nickname = "tmux -L x probe", hostname = "h")))
+        assertEquals(TmuxTrial.Target(null, null), TmuxTrial.targetFor(Host(nickname = "tmux Dev（复制 7k3q）", hostname = "h")))
+        assertEquals(TmuxTrial.Target(null, null), TmuxTrial.targetFor(Host(nickname = "My Mac", hostname = "h")))
+        assertNull(TmuxTrial.targetFor(Host(nickname = "My Mac", hostname = "h", protocol = "local")))
+        assertNull(TmuxTrial.targetFor(Host(nickname = "tmux Dev", hostname = "h", protocol = "telnet")))
+        // A host with no tmux keeps its login shell rather than ending it.
+        assertTrue(TmuxTrial.attachCommand(TmuxTrial.Target(null, null)).contains("if command -v tmux"))
+    }
+
+    @Test
+    fun withoutASessionNameTheOneAttachedLastIsTakenElseMain() {
+        assumeTrue("tmux is not installed", tmux != null)
+        t("new-session", "-d", "-s", "older")
+        t("new-session", "-d", "-s", "newer")
+        // Attached once each, newer last.
+        for (name in listOf("older", "newer")) {
+            ProcessBuilder(tmux!!, "-L", socket, "-f", "/dev/null", "-C", "attach", "-t", name).start().apply { outputStream.close(); waitFor() }
+            Thread.sleep(1_100)
+        }
+        val path = t("display", "-p", "#{socket_path}").trim()
+        val env = "$path,0,0"
+        assertEquals("newer", sh(TmuxTrial.SESSION_PICK + "; echo \"\$S\"", env).trim())
+        // The control channel lands there too.
+        val full = TmuxTrial.controlCommand(TmuxTrial.Target(null, null))
+        val out = sh(full.substring(full.indexOf("case ")), env, "display-message -p 'in #{session_name}'\n")
+        assertTrue(out, out.lines().any { it == "in newer" })
+        // No server there at all: main.
+        val none = File(File(path).parentFile, "attache-mobile-test-none-${ProcessHandle.current().pid()}").path
+        assertEquals("main", sh(TmuxTrial.SESSION_PICK + "; echo \"\$S\"", "$none,0,0").trim())
+    }
+
     @Test
     fun theAttachItselfTurnsOffPaneOutput() {
         assumeTrue("tmux is not installed", tmux != null)
+        // The server first, without the person's ~/.tmux.conf: the command's
+        // own new-session would start it loading that file.
+        t("new-session", "-d", "-s", "probe")
         val full = TmuxTrial.controlCommand(TmuxTrial.Target(socket, "probe"))
         val from = full.indexOf("case ")
         assertTrue("the command checks the tmux version", from > 0)

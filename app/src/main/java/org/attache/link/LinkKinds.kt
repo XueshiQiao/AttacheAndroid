@@ -54,6 +54,11 @@ object LinkKinds {
 
     init {
         register("state") { _, write -> write((StateParts.snapshot().toString(2) + "\n").toByteArray()) }
+        // tsnet's own log, its last lines: when the timings show Tailscale
+        // was slow and not why.
+        register("tailscale-log") { _, write ->
+            write((runCatching { org.attache.tailscale.TsnetNative.nativeLogTail() }.getOrDefault("") + "\n").toByteArray())
+        }
         // The full log, which stays on the phone: {"n": lines (300), "level": "W"…}.
         register("logs") { args, write ->
             val a = args as? JSONObject

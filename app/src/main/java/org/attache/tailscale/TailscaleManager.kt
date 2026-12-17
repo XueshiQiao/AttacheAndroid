@@ -311,13 +311,16 @@ object TailscaleManager {
             return@withContext -1
         }
         refreshStatusNow()
+        org.attache.link.timingStep("asked, state ${_uiState.value.status.backendState.ifBlank { "unknown" }}")
         val ctx = appContext
         if (ctx != null && !_uiState.value.status.running) {
+            org.attache.link.timingStep("not running: start asked again")
             val s = _uiState.value
             startInternal(ctx, s.hostname, s.authKey, s.controlUrl)
         }
         // Wait up to 8 seconds on cold start for tsnet backend to reach Running and acquire its tailnet IP.
         if (_uiState.value.status.backendState != "Running" || _uiState.value.status.selfIpv4.isBlank()) {
+            org.attache.link.timingStep("waiting for Running and an address")
             for (attempt in 0 until 32) {
                 refreshStatusNow()
                 val status = _uiState.value.status
@@ -330,8 +333,9 @@ object TailscaleManager {
                 }
                 delay(250)
             }
+            org.attache.link.timingStep("wait over, state ${_uiState.value.status.backendState.ifBlank { "unknown" }}")
         }
-        TsnetNative.nativeOpenTcpForwarder(targetHost, targetPort)
+        TsnetNative.nativeOpenTcpForwarder(targetHost, targetPort).also { org.attache.link.timingStep("forwarder open") }
     }
 
     fun closeForwarder(localPort: Int) {
@@ -430,6 +434,26 @@ object TailscaleManager {
      */
     internal fun parseVpnBypassable(info: String?): Boolean? =
         info?.let { Regex("""\bbypassable=(true|false)\b""").find(it)?.groupValues?.get(1)?.toBooleanStrictOrNull() }
+
+    /**
+     * What tsnet did and when (tsnet-bridge `event`): its start, its state
+     * changes, each dial and the path it took, as wall-clock milliseconds
+     * and words. Read fresh: the timings of a connection take the ones in
+     * its time (SSH.connect).
+     */
+    fun events(): List<Pair<Long, String>> {
+        if (!TsnetNative.isAvailable) return emptyList()
+        val raw = runCatching { TsnetNative.nativeStatusJson() }.getOrDefault("")
+        return parseEvents(raw)
+    }
+
+    internal fun parseEvents(raw: String): List<Pair<Long, String>> = runCatching {
+        val arr = JSONObject(raw).optJSONArray("events") ?: return emptyList()
+        (0 until arr.length()).mapNotNull { i ->
+            val e = arr.optJSONObject(i) ?: return@mapNotNull null
+            e.optLong("t") to e.optString("what")
+        }
+    }.getOrDefault(emptyList())
 
     internal fun parseStatusJson(raw: String): TailscaleStatus {
         return try {

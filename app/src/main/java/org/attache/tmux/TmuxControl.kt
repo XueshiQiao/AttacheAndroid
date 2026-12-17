@@ -54,17 +54,33 @@ import java.io.ByteArrayOutputStream
 import kotlin.math.abs
 
 /**
- * Trial-only wiring. A host opts in by its nickname:
+ * Which tmux an SSH host attaches to. Every SSH host does, whatever its
+ * name (the owner, 2026-12-17: the app is an attach, not a bare terminal);
+ * a nickname can still name the session and the server:
  *
- *   `tmux <session>`            the user's own tmux server
+ *   `tmux <session>`            that session on the person's own server
  *   `tmux -L <socket> <session>` an isolated server, for testing — every
  *                               command then carries `-L`, so nothing can
  *                               reach the real server and the agents in it
+ *   anything else               the session used last on the person's
+ *                               server, else a new one called `main`
  */
 object TmuxTrial {
-    data class Target(val socket: String?, val session: String) {
+    /** [session] null: the one used last, else `main` (see [SESSION_PICK]). */
+    data class Target(val socket: String?, val session: String?) {
         val socketArg: String get() = socket?.let { "-L $it " } ?: ""
+
+        /** The session as a shell word: the name, or `"$S"` set by [SESSION_PICK]. */
+        internal val sessionWord: String get() = session?.let { "'$it'" } ?: "\"\$S\""
+        internal val pick: String get() = if (session == null) "$SESSION_PICK; " else ""
     }
+
+    // The session attached to last, by `session_last_attached`; `main` when
+    // there is none. The terminal and the control channel each work it out
+    // as they attach: the terminal, attached first, makes its session the
+    // last one, so the control channel lands in the same.
+    internal const val SESSION_PICK =
+        "S=\$(tmux list-sessions -F '#{session_last_attached} #{session_name}' 2>/dev/null | sort -rn | head -1 | cut -d' ' -f2-); [ -n \"\$S\" ] || S=main"
 
     private val NICKNAME = Regex("^tmux (?:-L ([A-Za-z0-9_-]+) )?([A-Za-z0-9_-]+)$")
 
@@ -73,7 +89,12 @@ object TmuxTrial {
     // sh-family login shell.
     private const val PATH_SETUP = "PATH=/opt/homebrew/bin:/usr/local/bin:\$PATH"
 
-    /** The target, or null when this host is not a trial host. Names are
+    /** The target of an SSH host; null for any other kind (a local shell,
+     * telnet), which has no tmux. */
+    fun targetFor(host: org.connectbot.data.entity.Host): Target? =
+        if (host.protocol != "ssh") null else targetFor(host.nickname) ?: Target(null, null)
+
+    /** The target a nickname names, or null when it names none. Names are
      * interpolated into command lines, so they are restricted to characters
      * no shell or tmux parser gives a meaning to. */
     fun targetFor(nickname: String): Target? {
@@ -111,9 +132,15 @@ object TmuxTrial {
     private const val ATTACH_FLAGS =
         "case \"\$(tmux -V 2>/dev/null)\" in 'tmux 1.'*|'tmux 2.'*|'tmux 3.0'*|'tmux 3.1'*) F= ;; *) F='-f no-output,ignore-size' ;; esac"
 
-    fun controlCommand(t: Target) = "export $PATH_SETUP; $ORPHAN_REAP; $ATTACH_FLAGS; exec tmux -u ${t.socketArg}-C new-session -A \$F -s '${t.session}'"
+    fun controlCommand(t: Target) = "export $PATH_SETUP; $ORPHAN_REAP; $ATTACH_FLAGS; ${t.pick}exec tmux -u ${t.socketArg}-C new-session -A \$F -s ${t.sessionWord}"
 
-    fun attachCommand(t: Target) = "export $PATH_SETUP; exec tmux ${t.socketArg}new-session -A -s '${t.session}'"
+    // A host that only defaults to tmux may have none: there the terminal
+    // stays the login shell instead of ending with a failed exec.
+    fun attachCommand(t: Target) = if (t.session == null) {
+        "export $PATH_SETUP; if command -v tmux >/dev/null 2>&1; then ${t.pick}exec tmux ${t.socketArg}new-session -A -s ${t.sessionWord}; fi"
+    } else {
+        "export $PATH_SETUP; exec tmux ${t.socketArg}new-session -A -s ${t.sessionWord}"
+    }
 }
 
 /** [name] is what every client calls the window ([org.attache.chat.WindowName]):

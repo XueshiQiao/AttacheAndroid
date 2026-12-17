@@ -361,7 +361,7 @@ object AttacheShareManager {
 
                 // Ensure a tmux bridge is open (auto-connect on Dispatchers.IO if cold-started)
                 var bridge = manager.bridgesFlow.value.firstOrNull {
-                    it.tmuxControl.value != null || TmuxTrial.targetFor(it.host.nickname) != null
+                    it.tmuxControl.value != null || TmuxTrial.targetFor(it.host) != null
                 } ?: manager.bridgesFlow.value.firstOrNull()
 
                 if (bridge == null) {
@@ -371,7 +371,7 @@ object AttacheShareManager {
                     }
                     val hosts = manager.hostRepository.getHosts()
                     val targetHost = hosts.firstOrNull {
-                        TmuxTrial.targetFor(it.nickname) != null
+                        TmuxTrial.targetFor(it) != null
                     } ?: hosts.firstOrNull()
                     if (targetHost != null) {
                         bridge = runCatching { manager.openConnection(targetHost.getUri()) }.getOrNull()

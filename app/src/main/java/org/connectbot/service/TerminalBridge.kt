@@ -540,7 +540,7 @@ class TerminalBridge {
                 // emits BEL (\x07) whenever a previously focused window redraws on
                 // focus-out (\e[O) or resize after a window switch. Suppress bell
                 // beeps/vibrations/notifications on tmux hosts.
-                if (org.attache.tmux.TmuxTrial.targetFor(host.nickname) == null && tmuxControl.value == null) {
+                if (org.attache.tmux.TmuxTrial.targetFor(host) == null && tmuxControl.value == null) {
                     manager.onBell(this)
                 }
             },

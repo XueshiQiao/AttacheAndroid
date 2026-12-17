@@ -156,8 +156,66 @@ func init() {
 	})
 }
 
+// What tsnet did and when, for the app's timings: the Kotlin side reads it
+// through the status and puts each event into the flow that waited on it
+// (org.attache.link.Timing). No addresses: the events go to the person's
+// computers. The last eventKeep are kept.
+type tsEvent struct {
+	T    int64  `json:"t"`
+	What string `json:"what"`
+}
+
+const eventKeep = 200
+
+var (
+	eventsMu sync.Mutex
+	events   []tsEvent
+)
+
+func event(format string, args ...any) {
+	e := tsEvent{T: time.Now().UnixMilli(), What: fmt.Sprintf(format, args...)}
+	eventsMu.Lock()
+	events = append(events, e)
+	if len(events) > eventKeep {
+		events = append([]tsEvent(nil), events[len(events)-eventKeep:]...)
+	}
+	eventsMu.Unlock()
+}
+
+func eventsCopy() []tsEvent {
+	eventsMu.Lock()
+	defer eventsMu.Unlock()
+	return append([]tsEvent{}, events...)
+}
+
+// tsnet's own log, the last logKeep lines, for when the timings are not
+// enough (the app's "tailscale-log" call hands it to a computer).
+const logKeep = 1000
+
+var (
+	logMu   sync.Mutex
+	logRing []string
+)
+
+func keepLog(msg string) {
+	line := time.Now().Format("15:04:05.000") + " " + msg
+	logMu.Lock()
+	logRing = append(logRing, line)
+	if len(logRing) > logKeep {
+		logRing = append([]string(nil), logRing[len(logRing)-logKeep:]...)
+	}
+	logMu.Unlock()
+}
+
+func logTail() string {
+	logMu.Lock()
+	defer logMu.Unlock()
+	return strings.Join(logRing, "\n")
+}
+
 func logf(format string, args ...any) {
 	msg := fmt.Sprintf(format, args...)
+	keepLog(msg)
 	cmsg := C.CString(msg)
 	C.log_android(cmsg)
 	C.free(unsafe.Pointer(cmsg))
@@ -313,11 +371,23 @@ func watchIPNBus(ctx context.Context, lc *local.Client) {
 				continue
 			}
 		}
+		sawSelf, sawPeers := false, false
 		for {
 			n, err := watcher.Next()
 			if err != nil {
 				_ = watcher.Close()
 				break
+			}
+			if n.State != nil {
+				event("state %s", n.State.String())
+			}
+			if n.SelfChange != nil && !sawSelf {
+				sawSelf = true
+				event("this device's node received")
+			}
+			if len(n.PeersChanged) > 0 && !sawPeers {
+				sawPeers = true
+				event("peers received: %d", len(n.PeersChanged))
 			}
 			if n.BrowseToURL != nil && *n.BrowseToURL != "" {
 				latestAuthURL.Store(*n.BrowseToURL)
@@ -356,6 +426,7 @@ type statusJSON struct {
 	Health         []string       `json:"health"`
 	Error          string         `json:"error"`
 	Bind           bindJSON       `json:"bind"`
+	Events         []tsEvent      `json:"events"`
 }
 
 // What binding to the physical network has done since the handle changed.
@@ -398,6 +469,7 @@ func Java_org_attache_tailscale_TsnetNative_nativeStart(
 		hostname = "attache-android"
 	}
 
+	event("start asked")
 	srvMu.Lock()
 	defer srvMu.Unlock()
 
@@ -417,6 +489,7 @@ func Java_org_attache_tailscale_TsnetNative_nativeStart(
 
 	// If already running, update prefs/authkey if provided.
 	if srv != nil {
+		event("start asked again: already started, prefs edited")
 		lc, err := srv.LocalClient()
 		if err == nil {
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -440,6 +513,7 @@ func Java_org_attache_tailscale_TsnetNative_nativeStart(
 				prefs, err := lc.GetPrefs(ctx)
 				if err == nil {
 					prefs.WantRunning = true
+					event("start asked again: login with the auth key begun again")
 					_ = lc.Start(ctx, ipn.Options{
 						AuthKey:     authKey,
 						UpdatePrefs: prefs,
@@ -469,6 +543,7 @@ func Java_org_attache_tailscale_TsnetNative_nativeStart(
 
 	srv = s
 	lastInitErr = ""
+	event("tsnet started")
 	ctx, cancel := context.WithCancel(context.Background())
 	srvCancel = cancel
 
@@ -589,6 +664,7 @@ func Java_org_attache_tailscale_TsnetNative_nativeStatusJson(
 		Health:       []string{},
 		Error:        initErr,
 		Bind:         currentBind(),
+		Events:       eventsCopy(),
 	}
 
 	if s == nil {
@@ -773,12 +849,17 @@ func Java_org_attache_tailscale_TsnetNative_nativeOpenTcpForwarder(
 				dialHost := resolvePeerTarget(s, targetHost)
 				dest := net.JoinHostPort(dialHost, strconv.Itoa(targetPort))
 				ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+				event("dial started")
+				began := time.Now()
 				remoteConn, err := s.Dial(ctx, "tcp", dest)
 				cancel()
 				if err != nil {
+					event("dial failed after %d ms", time.Since(began).Milliseconds())
 					logf("tsnet.Dial(%s [orig=%s]) failed: %v", dest, targetHost, err)
 					return
 				}
+				event("dial done in %d ms", time.Since(began).Milliseconds())
+				event("path: %s", peerPath(s, dialHost))
 				defer remoteConn.Close()
 
 				done := make(chan struct{}, 2)
@@ -803,6 +884,48 @@ func Java_org_attache_tailscale_TsnetNative_nativeOpenTcpForwarder(
 	}()
 
 	return C.jint(localPort)
+}
+
+// How the peer at ip is reached now: "direct", "relay <DERP region>", or
+// "unknown". Right after a first dial it is often the relay, until a
+// direct path is found.
+func peerPath(s *tsnet.Server, ip string) string {
+	lc, err := s.LocalClient()
+	if err != nil {
+		return "unknown"
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	st, err := lc.Status(ctx)
+	if err != nil {
+		return "unknown"
+	}
+	for _, peer := range st.Peer {
+		if peer == nil {
+			continue
+		}
+		for _, a := range peer.TailscaleIPs {
+			if a.String() == ip {
+				return describePath(peer.CurAddr, peer.Relay)
+			}
+		}
+	}
+	return "unknown"
+}
+
+func describePath(curAddr, relay string) string {
+	switch {
+	case curAddr != "":
+		return "direct"
+	case relay != "":
+		return "relay " + relay
+	}
+	return "unknown"
+}
+
+//export Java_org_attache_tailscale_TsnetNative_nativeLogTail
+func Java_org_attache_tailscale_TsnetNative_nativeLogTail(env *C.JNIEnv, clazz C.jclass) C.jstring {
+	return jString(env, logTail())
 }
 
 //export Java_org_attache_tailscale_TsnetNative_nativeCloseTcpForwarder

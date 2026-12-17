@@ -384,7 +384,7 @@
   <string name="error_port_forward_load_failed">无法加载 %1$s 的端口转发： %2$s</string>
   <string name="error_host_save_failed">无法保存主机 %1$s：%2$s</string>
   <string name="error_color_scheme_load_failed">未能加载配色方案：%s</string>
-  <string name="host_duplicate_nickname">%1$s（复制）</string>
+  <string name="host_duplicate_nickname">%1$s（复制 %2$s）</string>
   <string name="empty_hosts_message">未配置任何主机</string>
   <string name="empty_pubkeys_message">未找到密钥。</string>
   <string name="empty_port_forwards_message">未配置端口转发。</string>

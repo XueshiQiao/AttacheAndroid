@@ -214,6 +214,28 @@ class AgentChatViewModel @Inject constructor(
 
     private fun sendTimingKey(pending: Long) = "send:$hostId:$paneId:$pending"
 
+    // A message can show in the transcript before `attache-host input` has
+    // returned (seen on the emulator, 2026-12-17): its flow ends once both
+    // happened, whichever came second, so neither step is lost.
+    private val sendTyped = mutableSetOf<Long>()
+    private val sendSeen = mutableSetOf<Long>()
+
+    private fun sendStep(id: Long, typed: Boolean) {
+        val key = sendTimingKey(id)
+        if (typed) {
+            org.attache.link.Timing.mark(key, "typed into the agent (attache-host input)")
+            sendTyped += id
+        } else {
+            org.attache.link.Timing.markOnce(key, "seen in the conversation")
+            sendSeen += id
+        }
+        if (id in sendTyped && id in sendSeen) {
+            org.attache.link.Timing.end(key)
+            sendTyped -= id
+            sendSeen -= id
+        }
+    }
+
     /** The Timing flow of opening this page. */
     val timingKey get() = "chat:$hostId:$paneId"
 
@@ -346,7 +368,7 @@ class AgentChatViewModel @Inject constructor(
                 val result = kotlinx.coroutines.withContext(org.attache.link.TimingContext(timing, "input")) {
                     AttacheHost.send(tmux, paneId, body)
                 }
-                org.attache.link.Timing.mark(timing, "typed into the agent (attache-host input)")
+                if (result.sent) sendStep(pending.id, typed = true)
                 if (!result.sent) {
                     org.attache.link.Timing.fail(timing, "refused: ${result.why}")
                     _uiState.update { s ->
@@ -364,6 +386,8 @@ class AgentChatViewModel @Inject constructor(
             }
             delay(CONFIRM_MS)
             org.attache.link.Timing.end(timing, "not seen in the conversation within ${CONFIRM_MS / 1000} s")
+            sendTyped -= pending.id
+            sendSeen -= pending.id
             _uiState.update { s -> s.copy(pending = s.pending.map { if (it.id == pending.id) it.copy(unconfirmed = true) else it }) }
         }
     }
@@ -842,10 +866,7 @@ class AgentChatViewModel @Inject constructor(
         }
         val items = view.items
         for (p in _uiState.value.pending) {
-            if (PendingMessages.confirmed(p, items)) {
-                org.attache.link.Timing.mark(sendTimingKey(p.id), "seen in the conversation")
-                org.attache.link.Timing.end(sendTimingKey(p.id))
-            }
+            if (PendingMessages.confirmed(p, items) && p.id !in sendSeen) sendStep(p.id, typed = false)
         }
         transcriptStatus = view.status
         val status = currentStatus()
