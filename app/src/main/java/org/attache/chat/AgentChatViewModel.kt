@@ -19,6 +19,9 @@ package org.attache.chat
 
 import android.content.Context
 import android.net.Uri
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -155,7 +158,7 @@ data class AgentChatUiState(
 @OptIn(ExperimentalCoroutinesApi::class)
 @HiltViewModel
 class AgentChatViewModel @Inject constructor(
-    savedStateHandle: SavedStateHandle,
+    private val savedStateHandle: SavedStateHandle,
     private val dispatchers: CoroutineDispatchers,
 ) : ViewModel() {
     val hostId: UUID = EntityIds.parse(savedStateHandle.get<String>(NavArgs.HOST_ID))
@@ -317,20 +320,60 @@ class AgentChatViewModel @Inject constructor(
         }
     }
 
+    /** What is in the message box. Kept here, not in the box, because only
+     * the host's answer to a Send says whether it may go ([SendOutcome]). */
+    var draft by mutableStateOf(savedStateHandle.get<String>(DRAFT_KEY) ?: Drafts.of(hostId, paneId))
+        private set
+
+    /** A Send is waiting for the host's answer. */
+    var sending by mutableStateOf(false)
+        private set
+
+    fun editDraft(text: String) {
+        draft = text
+        savedStateHandle[DRAFT_KEY] = text
+        Drafts.keep(hostId, paneId, text)
+    }
+
+    /** An unconfirmed message's words, back in the box to send again. */
+    fun putBack(message: PendingMessage) {
+        editDraft(if (draft.isBlank()) message.match else message.match + "\n" + draft)
+        _uiState.update { s -> s.copy(pending = s.pending.filterNot { it.id == message.id }) }
+    }
+
+    /** What a Send took from the box, to be let go of once it was sent. */
+    private class Taken(val text: String, val images: Set<Long>)
+
+    /** Sends nobody answered for, by their pending message's id. */
+    private val unsure = mutableMapOf<Long, Taken>()
+
+    private fun letGo(taken: Taken) {
+        if (draft == taken.text) editDraft("")
+        _uiState.update { s -> s.copy(images = s.images.filterNot { it.id in taken.images }) }
+    }
+
     /**
-     * Types [text] into the agent's prompt and presses Enter.
+     * Types the draft into the agent's prompt and presses Enter. The draft
+     * and the attachments leave the box when the host says it did, and stay
+     * on any other answer.
      *
      * Refused while the agent is waiting on a menu: there, letters are menu
      * keys, and a sentence would answer a question nobody read.
      */
-    fun send(text: String) {
+    fun send() {
+        if (sending) return
         // The lines go as they were written: attache-host pastes them, and a
         // pasted newline is a new line in the agent's box, not a send.
-        val words = text.replace("\r\n", "\n").trim()
+        val words = draft.replace("\r\n", "\n").trim()
         // Every Send is timed, a refused one too: the reason is the outcome.
         val timing = sendTimingKey(nextPendingId)
         org.attache.link.Timing.start(timing, "send message")
-        val tmux = control ?: return org.attache.link.Timing.fail(timing, "not connected")
+        val tmux = control
+        if (tmux == null) {
+            org.attache.link.Timing.fail(timing, "not connected")
+            _uiState.update { it.copy(notice = SendOutcome.notConnected()) }
+            return
+        }
         val state = _uiState.value
         if (state.images.any { it.remotePath == null }) {
             org.attache.link.Timing.fail(timing, "attachments still uploading")
@@ -355,10 +398,12 @@ class AgentChatViewModel @Inject constructor(
             match = words,
             anchorKey = state.items.lastOrNull()?.key,
         )
-        _uiState.update { it.copy(pending = it.pending + pending, images = emptyList()) }
+        val taken = Taken(draft, state.images.mapTo(HashSet()) { it.id })
+        sending = true
+        _uiState.update { it.copy(pending = it.pending + pending) }
         org.attache.link.Timing.attr(timing, "chars", body.length)
         viewModelScope.launch {
-            try {
+            val outcome = try {
                 // attache-host types it: copy mode left first, a `/` or `!`
                 // command typed key by key, anything else as one bracketed
                 // paste, then Enter, holding the pane so a message from the
@@ -368,21 +413,39 @@ class AgentChatViewModel @Inject constructor(
                 val result = kotlinx.coroutines.withContext(org.attache.link.TimingContext(timing, "input")) {
                     AttacheHost.send(tmux, paneId, body)
                 }
-                if (result.sent) sendStep(pending.id, typed = true)
-                if (!result.sent) {
-                    org.attache.link.Timing.fail(timing, "refused: ${result.why}")
-                    _uiState.update { s ->
-                        s.copy(pending = s.pending.filterNot { it.id == pending.id }, notice = AttacheHost.refusal(result.why))
-                    }
-                    return@launch
-                }
+                if (!result.sent) org.attache.link.Timing.fail(timing, "refused: ${result.why}")
+                SendOutcome.of(result)
             } catch (e: Exception) {
                 if (e is CancellationException) currentCoroutineContext().ensureActive()
                 org.attache.link.Timing.fail(timing, e.message ?: "not sent")
-                _uiState.update { s ->
-                    s.copy(pending = s.pending.filterNot { it.id == pending.id }, notice = "Not sent: ${e.message}")
+                SendOutcome.unsure()
+            } finally {
+                sending = false
+            }
+            when (outcome) {
+                SendOutcome.Sent -> {
+                    sendStep(pending.id, typed = true)
+                    letGo(taken)
                 }
-                return@launch
+
+                is SendOutcome.Refused -> {
+                    _uiState.update { s -> s.copy(pending = s.pending.filterNot { it.id == pending.id }, notice = outcome.notice) }
+                    return@launch
+                }
+
+                is SendOutcome.Unsure -> {
+                    // It can have shown in the conversation already, and
+                    // then it was sent after all.
+                    if (_uiState.value.pending.none { it.id == pending.id }) return@launch letGo(taken)
+                    unsure[pending.id] = taken
+                    _uiState.update { s ->
+                        s.copy(
+                            pending = s.pending.map { if (it.id == pending.id) it.copy(unconfirmed = true) else it },
+                            notice = outcome.notice,
+                        )
+                    }
+                    return@launch
+                }
             }
             delay(CONFIRM_MS)
             org.attache.link.Timing.end(timing, "not seen in the conversation within ${CONFIRM_MS / 1000} s")
@@ -787,6 +850,12 @@ class AgentChatViewModel @Inject constructor(
     fun panelKey(key: String) {
         require(key in PANEL_KEYS) { "not a panel key: $key" }
         val tmux = control ?: return
+        // Timed so that the log says when a key went to a panel: a message
+        // reported unsent on 2026-12-29 went out a second later, and nothing
+        // showed whether this Enter was what sent it.
+        val timing = "panel:$hostId:$paneId"
+        org.attache.link.Timing.start(timing, "panel key")
+        org.attache.link.Timing.attr(timing, "key", key)
         viewModelScope.launch {
             try {
                 // The panel may have closed since it was drawn. A key meant for
@@ -799,6 +868,7 @@ class AgentChatViewModel @Inject constructor(
                 val shown = lastScreen?.panelFingerprint
                 val condition = if (key == "Enter") {
                     shown?.let { "panel:$it" } ?: run {
+                        org.attache.link.Timing.fail(timing, "panel not read yet")
                         _uiState.update { it.copy(notice = "The panel is still being read, so nothing was sent") }
                         return@launch
                     }
@@ -806,6 +876,7 @@ class AgentChatViewModel @Inject constructor(
                     "panel"
                 }
                 val result = AttacheHost.key(tmux, paneId, key, condition)
+                if (result.sent) org.attache.link.Timing.end(timing) else org.attache.link.Timing.fail(timing, "refused: ${result.why}")
                 if (!result.sent) _uiState.update { it.copy(panel = null, notice = AttacheHost.refusal(result.why)) }
             } catch (e: Exception) {
                 if (e is CancellationException) currentCoroutineContext().ensureActive()
@@ -867,7 +938,9 @@ class AgentChatViewModel @Inject constructor(
         }
         val items = view.items
         for (p in _uiState.value.pending) {
-            if (PendingMessages.confirmed(p, items) && p.id !in sendSeen) sendStep(p.id, typed = false)
+            if (!PendingMessages.confirmed(p, items)) continue
+            if (p.id !in sendSeen) sendStep(p.id, typed = false)
+            unsure.remove(p.id)?.let(::letGo)
         }
         transcriptStatus = view.status
         val status = currentStatus()
@@ -905,6 +978,7 @@ class AgentChatViewModel @Inject constructor(
     companion object {
 
         const val PANE_ARG = "pane"
+        private const val DRAFT_KEY = "draft"
         private const val MIRROR_POLL_MS = 2_000L
         private const val WATCH_RETRY_MS = 3_000L
         private const val CONFIRM_MS = 15_000L

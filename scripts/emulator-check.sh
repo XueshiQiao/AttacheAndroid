@@ -195,6 +195,54 @@ sleep 1.5
 tap '\|Send\|' 5 || { say "note: no Send button; the page shows:"; ui | grep -E 'EditText|Button|Send|\|[A-Z]' | cut -d'|' -f2-4 | head -15; }
 for _ in $(seq 1 25); do h device timings -n 50 2>/dev/null | grep -q ' send message — ' && break; sleep 1; done
 if [ -n "${DEBUG_UI:-}" ]; then say "--- after Send:"; ui | cut -d'|' -f2-4 | grep -v '^||' | tail -25; fi
+# A message the host does not send stays in the box (the owner's rule,
+# 2026-12-29). The pane's input lock is held, as by another device typing:
+# attache-host answers "busy" after 10 s.
+box() { ui | grep EditText | head -1 | cut -d'|' -f2; }
+look() { # what the page shows, beside a failure
+    "$ADB" exec-out screencap -p > "${TMPDIR:-/tmp}/attache-$1.png"
+    say "     screenshot: ${TMPDIR:-/tmp}/attache-$1.png; the page:"; ui | cut -d'|' -f2-4 | grep -v '^||' | tail -12 | sed 's/^/     /'
+}
+hold_pane() { # seconds
+    python3 -I -c 'import fcntl,sys,time
+f = open(sys.argv[1], "a"); fcntl.flock(f, fcntl.LOCK_EX); time.sleep(float(sys.argv[2]))' "$LOCK" "$1" &
+    sleep 0.5
+}
+# Types it, and only then takes the lock and taps Send: finding the button
+# takes seconds, and a lock let go before the tap holds nothing back.
+send_held() { # text, seconds
+    tap 'EditText' 10; "$ADB" shell input text "$1"; sleep 2
+    local at; at=$(seek '\|Send\|' 5) || return 1
+    hold_pane "$2"; "$ADB" shell input tap $at
+}
+LOCK=$(ls -t "$FAR"/.local/state/attache/input/*.lock 2>/dev/null | head -1)
+if [ -n "$LOCK" ]; then
+    send_held 'keep%sthese%swords' 13; sleep 2
+    BOX=$(box); [ "$BOX" = "keep these words" ] && say "ok   the words stay in the box while the host has not answered" \
+        || { say "FAIL while waiting for the host the box says: $BOX"; FAILED=$((FAILED + 1)); }
+    for _ in $(seq 1 15); do h device timings -n 50 2>/dev/null | grep -q 'refused: busy' && break; sleep 1; done
+    BOX=$(box); [ "$BOX" = "keep these words" ] && say "ok   a refused message is still in the box" \
+        || { say "FAIL after a refusal the box says: $BOX"; FAILED=$((FAILED + 1)); look refusal; }
+    wait %% 2>/dev/null; sleep 4
+    tap '\|Send\|' 5
+    for _ in $(seq 1 15); do grep -q 'keep these words' "$T1" "$T2" && break; sleep 1; done
+    sleep 1; BOX=$(box)
+    [ "$(cat "$T1" "$T2" | grep -c 'keep these words')" = 1 ] && [[ "$BOX" != *"keep these"* ]] \
+        && say "ok   sent again as it was, it goes out once and leaves the box" \
+        || { say "FAIL sent again: in the conversation $(cat "$T1" "$T2" | grep -c 'keep these words') times, the box says: $BOX"; FAILED=$((FAILED + 1)); }
+    # The link goes before the answer: nobody can say whether it was sent.
+    # Here it is, a few seconds later, by the command the daemon had started.
+    send_held 'lost%sanswer' 8; sleep 0.5
+    kill -9 "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["pid"])' "$FAR/.local/state/attache/daemon.lock")"
+    BOX=$(box); [ "$BOX" = "lost answer" ] && say "ok   with no answer the words stay in the box" \
+        || { say "FAIL with no answer the box says: $BOX"; FAILED=$((FAILED + 1)); look no-answer; }
+    for _ in $(seq 1 30); do BOX=$(box); [[ "$BOX" != *"lost answer"* ]] && break; sleep 1; done
+    if grep -q 'lost answer' "$T1" "$T2" && [[ "$BOX" != *"lost answer"* ]]; then say "ok   and leave it once the conversation shows them"; else
+        say "FAIL in the conversation: $(cat "$T1" "$T2" | grep -c 'lost answer'), the box says: $BOX"; FAILED=$((FAILED + 1)); fi
+else
+    say "FAIL no input lock: nothing was typed into the pane"; FAILED=$((FAILED + 1))
+fi
+if [ -n "${ONLY_SEND:-}" ]; then [ $FAILED -eq 0 ] && say "all passed (send only)" || say "$FAILED failed"; exit $FAILED; fi
 # A file from the phone: put one in Downloads, pick it with the File chip.
 head -c 524288 /dev/urandom > "$RUN/upload.bin"
 "$ADB" push "$RUN/upload.bin" /sdcard/Download/attache-upload.bin >/dev/null

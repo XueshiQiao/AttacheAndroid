@@ -577,7 +577,7 @@ fun AgentChatScreen(
                         else -> CompositionLocalProvider(
                             LocalChatMedia provides ChatMediaSource(tmux, viewModel.hostId.toString(), state.agent?.path.orEmpty()),
                         ) {
-                            Conversation(state, follow, onLoadEarlier = viewModel::loadEarlier)
+                            Conversation(state, follow, onLoadEarlier = viewModel::loadEarlier, onPutBack = viewModel::putBack)
                         }
                     }
                 }
@@ -632,11 +632,14 @@ fun AgentChatScreen(
                     working = state.agent?.phase == AgentPhase.WORKING && !state.agentExited && state.panel == null,
                     onStop = viewModel::stop,
                     suggestion = state.suggestion,
-                    onSend = { text ->
+                    text = viewModel.draft,
+                    onTextChange = viewModel::editDraft,
+                    sending = viewModel.sending,
+                    onSend = {
                         // What the person just sent is always brought into view,
                         // wherever they had scrolled to.
                         follow.stick = true
-                        viewModel.send(text)
+                        viewModel.send()
                     },
                 )
             }
@@ -656,7 +659,12 @@ private fun subtitle(state: AgentChatUiState): String {
 }
 
 @Composable
-internal fun Conversation(state: AgentChatUiState, follow: FollowState, onLoadEarlier: () -> Unit) {
+internal fun Conversation(
+    state: AgentChatUiState,
+    follow: FollowState,
+    onLoadEarlier: () -> Unit,
+    onPutBack: (PendingMessage) -> Unit = {},
+) {
     // Newest at the bottom: a reversed layout, so index 0 is the last row.
     val working = state.agent?.phase == AgentPhase.WORKING && !state.agentExited
     val rows = remember(state.items, state.pending, state.earlierNotLoaded, working, state.status?.turn, state.status?.lastAt) {
@@ -714,8 +722,9 @@ internal fun Conversation(state: AgentChatUiState, follow: FollowState, onLoadEa
 
                     is PendingMessage -> UserBubble(
                         row.text,
-                        caption = AnnotatedString(if (row.unconfirmed) "Not confirmed yet — check the terminal" else "Sending…"),
+                        caption = AnnotatedString(if (row.unconfirmed) "Not confirmed yet — tap to put it back in the box" else "Sending…"),
                         faded = true,
+                        onCaption = if (row.unconfirmed) ({ onPutBack(row) }) else null,
                         modifier = Modifier.padding(top = TURN_GAP),
                     )
 
@@ -1211,7 +1220,7 @@ internal class RowHold(
 }
 
 @Composable
-private fun UserBubble(text: String, modifier: Modifier = Modifier, caption: AnnotatedString? = null, faded: Boolean = false) {
+private fun UserBubble(text: String, modifier: Modifier = Modifier, caption: AnnotatedString? = null, faded: Boolean = false, onCaption: (() -> Unit)? = null) {
     Column(horizontalAlignment = Alignment.End, modifier = modifier.fillMaxWidth()) {
         Surface(
             shape = RoundedCornerShape(16.dp, 16.dp, 4.dp, 16.dp),
@@ -1223,7 +1232,12 @@ private fun UserBubble(text: String, modifier: Modifier = Modifier, caption: Ann
             }
         }
         caption?.let {
-            Text(it, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(
+                it,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = if (onCaption != null) Modifier.clickable(onClick = onCaption).padding(vertical = 8.dp) else Modifier,
+            )
         }
     }
 }
@@ -1872,14 +1886,16 @@ internal fun Composer(
     onPickFiles: () -> Unit,
     onRemoveImage: (Long) -> Unit,
     onOpenFiles: () -> Unit,
-    onSend: (String) -> Unit,
+    text: String,
+    onTextChange: (String) -> Unit,
+    onSend: () -> Unit,
+    sending: Boolean = false,
     working: Boolean = false,
     onStop: () -> Unit = {},
     recents: List<Pair<AgentPane, Long>> = emptyList(),
     onPickRecent: (AgentPane) -> Unit = {},
     suggestion: String? = null,
 ) {
-    var text by rememberSaveable { mutableStateOf("") }
     val keyboard = LocalSoftwareKeyboardController.current
     val focus = LocalFocusManager.current
     var commandsOpen by remember { mutableStateOf(false) }
@@ -1900,7 +1916,7 @@ internal fun Composer(
         )
     }
     val uploading = images.any { it.remotePath == null }
-    val canSend = enabled && !uploading && (text.isNotBlank() || images.isNotEmpty())
+    val canSend = enabled && !uploading && !sending && (text.isNotBlank() || images.isNotEmpty())
     Column(Modifier.fillMaxWidth()) {
         // The terminal mode's tool keys that mean something here. Recent
         // first, where a thumb reaches it; Files apart at the far end,
@@ -1970,7 +1986,7 @@ internal fun Composer(
                                     commandsOpen = false
                                     // Into the box rather than sent, so arguments
                                     // can follow and nothing runs by accident.
-                                    text = command.text + " "
+                                    onTextChange(command.text + " ")
                                 },
                             )
                         }
@@ -1996,7 +2012,7 @@ internal fun Composer(
         // terminal. Nothing goes to Claude until Send.
         if (suggestion != null && enabled && text.isEmpty()) {
             Surface(
-                onClick = { text = suggestion },
+                onClick = { onTextChange(suggestion) },
                 shape = RoundedCornerShape(16.dp),
                 color = MaterialTheme.colorScheme.surfaceContainer,
                 modifier = Modifier
@@ -2031,8 +2047,11 @@ internal fun Composer(
         ) {
             OutlinedTextField(
                 value = text,
-                onValueChange = { text = it },
+                onValueChange = onTextChange,
                 enabled = enabled,
+                // Not changed under a Send that is waiting for its answer:
+                // the words leave when they are known to be sent.
+                readOnly = sending,
                 placeholder = { Text(if (uploading) "Uploading images…" else "Message $agentName…") },
                 maxLines = 5,
                 shape = RoundedCornerShape(24.dp),
@@ -2059,8 +2078,8 @@ internal fun Composer(
                 FilledIconButton(
                     enabled = canSend,
                     onClick = {
-                        onSend(text)
-                        text = ""
+                        // The words stay until the host says they were sent.
+                        onSend()
                         // Sent: the reply is what to look at now, and the
                         // keyboard would cover most of it.
                         keyboard?.hide()

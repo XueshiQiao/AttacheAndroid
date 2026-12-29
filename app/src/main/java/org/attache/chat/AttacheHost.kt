@@ -530,7 +530,7 @@ object AttacheHost {
         "panel" -> "Close the panel first"
         "no_prompt" -> "Claude's input box is not on screen"
         "no_agent" -> "No agent runs in this pane"
-        "enter_withheld" -> "Something came up on screen as it was typed, so it was not sent; the text is in the box"
+        "enter_withheld" -> "A menu came up in Claude as it was typed, so it was not sent; answer it, then tap Send again"
         "panel_changed" -> "The panel changed"
         "question_gone" -> "The question was answered already"
         "question_changed" -> "The question changed"
@@ -540,9 +540,9 @@ object AttacheHost {
         "not_working" -> "It has already stopped"
         "not_claude" -> "Only Claude's screen can be answered from here"
         "busy" -> "Another device is typing into this pane"
-        "unreachable" -> "attache-host did not answer"
+        "unreachable" -> "attache-host did not answer, so this may or may not have been sent"
         else -> "tmux did not take it"
-    }.let { if (why == "enter_withheld") it else "$it, so nothing was sent" }
+    }.let { if (why == "enter_withheld" || why == "unreachable") it else "$it, so nothing was sent" }
 
     /** The shell command that follows a conversation over an exec channel. */
     fun followCommand(cli: String, kind: String, transcript: String, before: Long? = null): String {
