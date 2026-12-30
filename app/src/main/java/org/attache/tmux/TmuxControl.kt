@@ -987,14 +987,16 @@ class TmuxControl(
      * the host's cloud storage when it has one and a relay is in the way,
      * else over SFTP on the second connection, carrying on after a dropped session;
      * the old way (an exec channel on this connection) only when SFTP
-     * could not even start.
+     * could not even start. [onStorage] is told when it was the storage.
      */
     suspend fun uploadFile(
         source: UploadSource,
+        onStorage: () -> Unit = {},
         onProgress: (uploadedBytes: Long, totalBytes: Long) -> Unit = { _, _ -> },
     ): String? {
         storageHost()?.let { host -> StorageTransfer.upload(host, source, onProgress) }?.let {
             org.attache.link.timingAttr("via", "storage")
+            onStorage()
             return it
         }
         val (open, closeAll) = sftpSessions() ?: return upload(source, onProgress)

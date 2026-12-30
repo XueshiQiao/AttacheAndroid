@@ -491,9 +491,11 @@ fun AgentChatScreen(
                                         val pane = made.pane
                                         when {
                                             made.why != null -> viewModel.reportNotice("Could not split: ${made.why}")
+
                                             // The new agent's page, which waits there
                                             // for it to start, as after a new window.
                                             !shell && pane != null -> onOpenAgent(newWindowPane(pane, made.window))
+
                                             // A shell has no page: the terminal, on the
                                             // pane tmux just made active.
                                             else -> viewModel.openWindowInTerminal(selectAgentPane = false, onOpenTerminal)
@@ -2143,7 +2145,9 @@ private fun ImageThumb(image: PendingImageAttachment, onRemove: () -> Unit) {
                 verticalArrangement = Arrangement.Center,
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(horizontal = 4.dp),
+                    .padding(horizontal = 4.dp)
+                    // The label has the foot: the name keeps above it.
+                    .padding(bottom = if (image.viaStorage) 16.dp else 0.dp),
             ) {
                 Icon(
                     Icons.AutoMirrored.Filled.InsertDriveFile,
@@ -2155,7 +2159,7 @@ private fun ImageThumb(image: PendingImageAttachment, onRemove: () -> Unit) {
                     Text(
                         it,
                         style = MaterialTheme.typography.labelSmall,
-                        maxLines = 2,
+                        maxLines = if (image.viaStorage) 1 else 2,
                         overflow = TextOverflow.Ellipsis,
                         textAlign = TextAlign.Center,
                     )
@@ -2169,6 +2173,8 @@ private fun ImageThumb(image: PendingImageAttachment, onRemove: () -> Unit) {
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth(),
             )
+        } else if (image.viaStorage) {
+            org.attache.tmux.ViaStorageLabel(Modifier.align(Alignment.BottomCenter))
         }
         Box(
             contentAlignment = Alignment.Center,

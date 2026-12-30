@@ -578,7 +578,26 @@ data class PendingImageAttachment(
     val name: String? = null,
     val isImage: Boolean = true,
     val isVideo: Boolean = false,
+    /** It went through the host's cloud storage, not the relay. */
+    val viaStorage: Boolean = false,
 )
+
+/** Across the foot of an attachment that went through the cloud storage. */
+@Composable
+internal fun ViaStorageLabel(modifier: Modifier = Modifier) {
+    Text(
+        text = "经云存储",
+        color = Color.White,
+        fontSize = 10.sp,
+        lineHeight = 12.sp,
+        maxLines = 1,
+        textAlign = TextAlign.Center,
+        modifier = modifier
+            .fillMaxWidth()
+            .background(Color(0xB30F172A))
+            .padding(vertical = 2.dp),
+    )
+}
 
 /** The strip's card for [picked], before it has been uploaded. */
 fun PickedFile.toPendingAttachment(id: Long) = PendingImageAttachment(
@@ -897,7 +916,8 @@ private fun InlineVoiceTextInputBar(
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 modifier = Modifier
                                     .fillMaxSize()
-                                    .padding(horizontal = 3.dp),
+                                    .padding(horizontal = 3.dp)
+                                    .padding(bottom = if (item.viaStorage) 16.dp else 0.dp),
                             ) {
                                 Text(text = if (item.isImage) "🖼" else if (item.isVideo) "🎬" else "📄", fontSize = 16.sp)
                                 item.name?.let {
@@ -906,7 +926,7 @@ private fun InlineVoiceTextInputBar(
                                         color = if (isDark) Color(0xFFC9D1D9) else Color(0xFF1E293B),
                                         fontSize = 8.sp,
                                         lineHeight = 9.sp,
-                                        maxLines = 2,
+                                        maxLines = if (item.viaStorage) 1 else 2,
                                         overflow = TextOverflow.Ellipsis,
                                         textAlign = TextAlign.Center,
                                     )
@@ -933,11 +953,14 @@ private fun InlineVoiceTextInputBar(
                             }
                         }
 
-                        // Bottom-left index badge (#1, #2, ...)
+                        if (item.viaStorage) ViaStorageLabel(Modifier.align(Alignment.BottomCenter))
+
+                        // Bottom-left index badge (#1, #2, ...), at the top
+                        // when the label has the foot.
                         Box(
                             contentAlignment = Alignment.Center,
                             modifier = Modifier
-                                .align(Alignment.BottomStart)
+                                .align(if (item.viaStorage) Alignment.TopStart else Alignment.BottomStart)
                                 .padding(3.dp)
                                 .clip(RoundedCornerShape(4.dp))
                                 .background(Color(0xB30F172A))

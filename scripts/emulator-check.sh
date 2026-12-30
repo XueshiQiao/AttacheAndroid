@@ -20,6 +20,7 @@
 # Usage: scripts/emulator-check.sh   (the emulator running; the APK built)
 #   ONLY_SEND=1     sending messages, and no files
 #   ONLY_STORAGE=1  files through the cloud storage, and nothing else
+#   SHOT=file.png   keeps a picture of the attachment that went that way
 set -u
 ADB="$HOME/Library/Android/sdk/platform-tools/adb"
 PKG=me.xueshi.attache
@@ -239,6 +240,9 @@ storage_check() {
         local got; got=$(ls /tmp/attache-*-attache-up-"$tag".bin 2>/dev/null | head -1)
         [ -n "$got" ] && [ "$(sum_here "$got")" = "$(sum_here "$RUN/up.bin")" ] && passed "a file from the phone: the same in /tmp" || failed "a file from the phone: ${got:-not there}"
         newest "send file" | grep -q 'via=storage' && passed "a file from the phone: went via storage" || { failed "a file from the phone: not via storage"; newest "send file"; }
+        seek '\|经云存储\|' 10 >/dev/null && passed "a file from the phone: its attachment says so" || { failed "a file from the phone: its attachment does not say so"; look via-storage; }
+        # The notices of the files before it lie over the attachments.
+        [ -n "${SHOT:-}" ] && sleep 20 && "$ADB" exec-out screencap -p > "$SHOT"
         [ -n "$got" ] && rm -f "$got"
     else
         failed "the picker did not offer the file"; look picker

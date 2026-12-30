@@ -500,9 +500,10 @@ class AgentChatViewModel @Inject constructor(
                 org.attache.link.Timing.attr(timing, "type", picked.name.substringAfterLast('.', "none").take(8))
                 val began = System.nanoTime()
                 var sent = 0L
+                var viaStorage = false
                 val path = try {
                     kotlinx.coroutines.withContext(org.attache.link.TimingContext(timing, "upload")) {
-                        tmux.uploadFile(picked.source(app.contentResolver)) { done, total ->
+                        tmux.uploadFile(picked.source(app.contentResolver), onStorage = { viaStorage = true }) { done, total ->
                             if (sent == 0L && done > 0) org.attache.link.Timing.mark(timing, "first bytes confirmed")
                             sent = done
                             val fraction = if (total > 0) (done.toFloat() / total).coerceIn(0.02f, 0.99f) else 0.5f
@@ -522,7 +523,7 @@ class AgentChatViewModel @Inject constructor(
                     if (path == null) {
                         s.copy(images = s.images.filterNot { it.id == id }, notice = "Could not upload ${picked.name}")
                     } else {
-                        s.copy(images = s.images.map { if (it.id == id) it.copy(remotePath = path, progressFraction = 1f) else it })
+                        s.copy(images = s.images.map { if (it.id == id) it.copy(remotePath = path, progressFraction = 1f, viaStorage = viaStorage) else it })
                     }
                 }
             }

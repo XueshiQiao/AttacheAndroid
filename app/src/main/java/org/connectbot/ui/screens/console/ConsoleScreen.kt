@@ -1394,7 +1394,8 @@ fun ConsoleScreen(
                     pendingImages = (pendingImages + newItems).take(org.attache.tmux.MAX_ATTACHED_IMAGES)
                 }
                 for ((attachmentId, picked) in staged) {
-                    val remotePath = control.uploadFile(picked.source(app.contentResolver)) { uploaded, totalBytes ->
+                    var viaStorage = false
+                    val remotePath = control.uploadFile(picked.source(app.contentResolver), onStorage = { viaStorage = true }) { uploaded, totalBytes ->
                         val frac = if (totalBytes > 0L) {
                             (uploaded.toFloat() / totalBytes.toFloat()).coerceIn(0.02f, 0.99f)
                         } else {
@@ -1408,7 +1409,7 @@ fun ConsoleScreen(
                         if (remotePath != null) {
                             pendingImages = pendingImages.map { item ->
                                 if (item.id == attachmentId) {
-                                    item.copy(remotePath = remotePath, progressFraction = 1f)
+                                    item.copy(remotePath = remotePath, progressFraction = 1f, viaStorage = viaStorage)
                                 } else {
                                     item
                                 }
