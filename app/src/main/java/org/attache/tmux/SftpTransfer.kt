@@ -47,6 +47,8 @@ interface RemoteFiles {
     suspend fun openWrite(path: String, fresh: Boolean): RemoteFile
 }
 
+private class FileChanged : IOException("the file changed")
+
 class TransferFailed(message: String, val done: Long, cause: Throwable? = null) : IOException(message, cause)
 
 /**
@@ -73,15 +75,19 @@ object SftpTransfer {
     /**
      * Writes [path] on the host to [out]; its byte count. [open] gives a
      * session (a new one each try). Throws [TransferFailed], with how far it
-     * got, when every try failed.
+     * got, when every try failed. With [from], that many bytes are in [out]
+     * already, of a file that was [size] bytes long: one that is not any
+     * more is another file, and the two must not be joined.
      */
     suspend fun download(
         open: suspend () -> RemoteFiles,
         path: String,
         out: OutputStream,
+        from: Long = 0,
+        size: Long = 0,
         onProgress: (Long, Long) -> Unit = { _, _ -> },
     ): Long {
-        var written = 0L
+        var written = from
         var tries = 0
         var lastFailedAt = -1L
         while (true) {
@@ -90,6 +96,7 @@ object SftpTransfer {
                 timingStep("file open")
                 try {
                     val total = file.size()
+                    if (from > 0 && total != size) throw FileChanged()
                     onProgress(written, total)
                     coroutineScope {
                         // Each request keeps its own failure until it is
@@ -133,6 +140,8 @@ object SftpTransfer {
                 }
             } catch (e: CancellationException) {
                 throw e
+            } catch (e: FileChanged) {
+                throw TransferFailed("the file changed", written, e)
             } catch (e: Exception) {
                 tries = if (written > lastFailedAt) 1 else tries + 1
                 lastFailedAt = written
@@ -222,4 +231,3 @@ object SftpTransfer {
         return if (got == 0) null else buf.copyOf(got)
     }
 }
-

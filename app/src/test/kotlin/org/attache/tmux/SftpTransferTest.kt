@@ -14,6 +14,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+
 package org.attache.tmux
 
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -157,6 +158,31 @@ class SftpTransferTest {
         } catch (e: TransferFailed) {
             assertEquals(0L, e.done)
         }
+    }
+
+    /** What the cloud storage did not finish (StorageTransfer). */
+    @Test
+    fun carriesOnAfterBytesThatCameAnotherWay() = runBlocking {
+        val host = Host()
+        host.files["/f"] = data
+        val out = ByteArrayOutputStream()
+        val had = 3 * 1000 * 1000 / 7
+        out.write(data, 0, had)
+        val steps = mutableListOf<Long>()
+        assertEquals(data.size.toLong(), SftpTransfer.download({ host.session() }, "/f", out, had.toLong(), data.size.toLong()) { d, _ -> steps += d })
+        assertArrayEquals(data, out.toByteArray())
+        assertEquals(had.toLong(), steps.first())
+
+        // The file is not the one those bytes are from: not joined, not retried.
+        val sessions = host.sessions.get()
+        try {
+            SftpTransfer.download({ host.session() }, "/f", ByteArrayOutputStream(), had.toLong(), data.size + 1L)
+            fail("joined two files")
+        } catch (e: TransferFailed) {
+            assertEquals("the file changed", e.message)
+            assertEquals(had.toLong(), e.done)
+        }
+        assertEquals(sessions + 1, host.sessions.get())
     }
 
     /** Our SFTP client against attache-host's own server. */

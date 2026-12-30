@@ -18,6 +18,8 @@
 # tmux server (AGENTS.md: nothing that attaches may outlive its server).
 #
 # Usage: scripts/emulator-check.sh   (the emulator running; the APK built)
+#   ONLY_SEND=1     sending messages, and no files
+#   ONLY_STORAGE=1  files through the cloud storage, and nothing else
 set -u
 ADB="$HOME/Library/Android/sdk/platform-tools/adb"
 PKG=me.xueshi.attache
@@ -41,6 +43,9 @@ say() { printf '%s\n' "$*"; }
 die() { say "STOP: $*"; exit 1; }
 
 cleanup() {
+    [ -n "${CLOUD_PID:-}" ] && kill "$CLOUD_PID" 2>/dev/null
+    [ -n "${CLOUD_PORT:-}" ] && "$ADB" reverse --remove "tcp:$CLOUD_PORT" 2>/dev/null
+    "$ADB" shell "run-as $PKG rm -f files/pretended-route" 2>/dev/null
     "$ADB" shell am force-stop "$PKG" 2>/dev/null
     [ -x "$FAR/.local/bin/attache-host" ] && h daemon stop >/dev/null 2>&1
     [ -s "$RUN/sshd.pid" ] && kill "$(cat "$RUN/sshd.pid")" 2>/dev/null
@@ -183,6 +188,69 @@ if [ -n "${HOLD_AT_CHAT:-}" ]; then
     say "held at the chat page; afterwards: adb shell am force-stop $PKG; HOME=$FAR $FAR/.local/bin/attache-host daemon stop; kill \$(cat $RUN/sshd.pid); tmux -L $SOCK -f /dev/null kill-server; rm -rf $RUN"
     exit 0
 fi
+
+# --- files through the cloud storage ------------------------------------------
+# The app is told it is behind a relay and the host is given a storage, a
+# stand-in on this Mac both of them reach as 127.0.0.1. A file each way, then
+# one the storage drops half-way, which SSH has to finish.
+look() { # what the page shows, beside a failure
+    "$ADB" exec-out screencap -p > "${TMPDIR:-/tmp}/attache-$1.png"
+    say "     screenshot: ${TMPDIR:-/tmp}/attache-$1.png; the page:"; ui | cut -d'|' -f2-4 | grep -v '^||' | tail -12 | sed 's/^/     /'
+}
+passed() { say "ok   $*"; }
+failed() { say "FAIL $*"; FAILED=$((FAILED + 1)); }
+sum_here() { shasum -a 256 "$1" | cut -d' ' -f1; }
+newest() { h device timings -n 50 2>/dev/null | awk -v name="$1" '/^[0-9][0-9]-[0-9][0-9] / { on = index($0, " " name " — ") > 0; if (on) out = "" } on { out = out $0 "\n" } END { printf "%s", out }'; }
+receive() { # name, what "via" must say
+    local before; before=$(h device timings -n 50 2>/dev/null | grep -c ' receive file — ')
+    head -c 6000123 /dev/urandom > "$RUN/$1"
+    h send "$RUN/$1" >/dev/null 2>&1 || say "note: attache-host send failed"
+    for _ in $(seq 1 60); do [ "$(h device timings -n 50 2>/dev/null | grep -c ' receive file — ')" -gt "$before" ] && break; sleep 1; done
+    local there; there=$("$ADB" shell "sha256sum '/sdcard/Download/Attache/$1'" 2>/dev/null | cut -d' ' -f1)
+    [ "$there" = "$(sum_here "$RUN/$1")" ] && passed "$1: the same on the phone" || { failed "$1: not the same on the phone"; newest "receive file"; }
+    if [ "$2" = none ]; then
+        newest "receive file" | grep -q "via=" && { failed "$1: went through the storage with no relay in the way"; newest "receive file"; } || passed "$1: over SSH, no relay in the way"
+        return
+    fi
+    newest "receive file" | grep -q "via=$2" && passed "$1: went via $2" || { failed "$1: did not go via $2"; newest "receive file"; }
+}
+storage_check() {
+    mkdir -p "$RUN/cloud" "$FAR/.config/attache" "$FAR/.local/state/attache/storage"
+    python3 -I "$(dirname "$0")/stand-in-cloud.py" "$RUN/cloud" & CLOUD_PID=$!
+    for _ in $(seq 1 30); do [ -s "$RUN/cloud/port" ] && break; sleep 0.2; done
+    CLOUD_PORT=$(cat "$RUN/cloud/port")
+    "$ADB" reverse "tcp:$CLOUD_PORT" "tcp:$CLOUD_PORT" >/dev/null || { failed "adb reverse"; return; }
+    printf '\n[storage]\ntype = "s3"\nendpoint = "http://127.0.0.1:%s"\nregion = "auto"\nbucket = "b"\npath_style = true\n' "$CLOUD_PORT" >> "$FAR/.config/attache/config.toml"
+    printf '{"access_key_id":"made-up","secret_access_key":"made-up"}' > "$FAR/.local/state/attache/storage/keys.json"
+    local tag=$RANDOM$RANDOM
+    receive "attache-near-$tag.bin" "none"
+    "$ADB" shell "run-as $PKG sh -c 'echo DERP pretended > files/pretended-route'"
+    receive "attache-cloud-$tag.bin" "storage"
+    touch "$RUN/cloud/cut"
+    receive "attache-cut-$tag.bin" "ssh: "
+    grep -q ' bytes=2097184- 503' "$RUN/cloud/log" && passed "the storage failed after two whole pieces" || failed "the storage was not asked to carry on: $(tail -3 "$RUN/cloud/log")"
+    rm "$RUN/cloud/cut"
+    # From the phone.
+    head -c 6000123 /dev/urandom > "$RUN/up.bin"
+    "$ADB" push "$RUN/up.bin" "/sdcard/Download/attache-up-$tag.bin" >/dev/null
+    "$ADB" shell am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d "file:///sdcard/Download/attache-up-$tag.bin" >/dev/null 2>&1
+    if tap '\|File\|' 10 && { tap "attache-up-$tag.bin" 15 || { { tap '\|Downloads\|' 5 || { tap 'Show roots' 5 && tap '\|Downloads\|' 5; }; } && tap "attache-up-$tag.bin" 15; }; }; then
+        for _ in $(seq 1 40); do newest "send file" | grep -q via= && break; sleep 1; done
+        local got; got=$(ls /tmp/attache-*-attache-up-"$tag".bin 2>/dev/null | head -1)
+        [ -n "$got" ] && [ "$(sum_here "$got")" = "$(sum_here "$RUN/up.bin")" ] && passed "a file from the phone: the same in /tmp" || failed "a file from the phone: ${got:-not there}"
+        newest "send file" | grep -q 'via=storage' && passed "a file from the phone: went via storage" || { failed "a file from the phone: not via storage"; newest "send file"; }
+        [ -n "$got" ] && rm -f "$got"
+    else
+        failed "the picker did not offer the file"; look picker
+    fi
+    [ "$(awk '$1 == "PUT"' "$RUN/cloud/log" | wc -l)" -eq "$(awk '$1 == "DELETE" {print $2}' "$RUN/cloud/log" | sort -u | wc -l)" ] \
+        && passed "nothing is left in the storage" || { failed "something is left in the storage"; cat "$RUN/cloud/log"; }
+    "$ADB" shell "rm -f /sdcard/Download/attache-up-$tag.bin /sdcard/Download/Attache/attache-*-$tag.bin; run-as $PKG rm -f files/pretended-route"
+}
+if [ -n "${ONLY_STORAGE:-}" ]; then
+    storage_check
+    [ $FAILED -eq 0 ] && say "all passed (storage only)" || say "$FAILED failed"; exit $FAILED
+fi
 if [ -n "${DEBUG_UI:-}" ]; then say "--- chat page:"; ui | cut -d'|' -f2-4 | grep -v '^||' | head -40; fi
 tap 'EditText' 10 || say "note: no message box"
 if [ -n "${DEBUG_UI:-}" ]; then say "--- after tapping the box:"; ui | cut -d'|' -f2-4 | grep -v '^||' | head -20; fi
@@ -199,10 +267,6 @@ if [ -n "${DEBUG_UI:-}" ]; then say "--- after Send:"; ui | cut -d'|' -f2-4 | gr
 # 2026-12-29). The pane's input lock is held, as by another device typing:
 # attache-host answers "busy" after 10 s.
 box() { ui | grep EditText | head -1 | cut -d'|' -f2; }
-look() { # what the page shows, beside a failure
-    "$ADB" exec-out screencap -p > "${TMPDIR:-/tmp}/attache-$1.png"
-    say "     screenshot: ${TMPDIR:-/tmp}/attache-$1.png; the page:"; ui | cut -d'|' -f2-4 | grep -v '^||' | tail -12 | sed 's/^/     /'
-}
 hold_pane() { # seconds
     python3 -I -c 'import fcntl,sys,time
 f = open(sys.argv[1], "a"); fcntl.flock(f, fcntl.LOCK_EX); time.sleep(float(sys.argv[2]))' "$LOCK" "$1" &
@@ -277,6 +341,8 @@ else
 fi
 "$ADB" shell input keyevent KEYCODE_BACK
 rm -f "$RUN/big.bin"
+
+storage_check
 
 if [ -n "${DEBUG_UI:-}" ]; then say "--- the app's log:"; h device call logs --args '{"n":400}' 2>&1 | grep -iE 'timing|send|input|refus|error' | tail -30; fi
 

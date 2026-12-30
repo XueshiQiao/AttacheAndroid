@@ -91,8 +91,7 @@ object TmuxTrial {
 
     /** The target of an SSH host; null for any other kind (a local shell,
      * telnet), which has no tmux. */
-    fun targetFor(host: org.connectbot.data.entity.Host): Target? =
-        if (host.protocol != "ssh") null else targetFor(host.nickname) ?: Target(null, null)
+    fun targetFor(host: org.connectbot.data.entity.Host): Target? = if (host.protocol != "ssh") null else targetFor(host.nickname) ?: Target(null, null)
 
     /** The target a nickname names, or null when it names none. Names are
      * interpolated into command lines, so they are restricted to characters
@@ -352,8 +351,21 @@ class TmuxControl(
      * main thread. */
     private val routePath: () -> String? = { null },
 ) {
-    /** [routePath] off the main thread, for a timing. */
-    suspend fun routeNow(): String? = withContext(Dispatchers.IO) { runCatching(routePath).getOrNull() }
+    /** [routePath] off the main thread, for a timing and for choosing how a
+     * file goes. */
+    suspend fun routeNow(): String? = withContext(Dispatchers.IO) { pretendedRoute() ?: runCatching(routePath).getOrNull() }
+
+    /** A route scripts/emulator-check.sh writes into the app's own folder
+     * (`run-as`, so debug builds only): the emulator has no relay to be
+     * behind, and what is done behind one is to be checked there. */
+    private fun pretendedRoute(): String? {
+        if (!org.connectbot.BuildConfig.DEBUG) return null
+        val file = java.io.File(appContext?.filesDir ?: return null, "pretended-route")
+        return runCatching { file.readText().trim() }.getOrNull()?.ifEmpty { null }
+    }
+
+    /** Files that came through the cloud storage, until it is said. */
+    private val cameByStorage = java.util.Collections.synchronizedSet(mutableSetOf<String>())
 
     /** Set by [cancelActiveDownload], so a download that ends cancelled
      * says whether the person stopped it or the connection went. */
@@ -493,8 +505,7 @@ class TmuxControl(
 
     /** `attache-host <args>` as one question on the link, its output and
      * exit; null when the link is not up (the caller goes the old way). */
-    suspend fun viaLink(args: List<String>): Pair<ByteArray, org.attache.link.HostLink.Exit>? =
-        link()?.call(args)?.also { org.attache.link.timingStep("answered") }
+    suspend fun viaLink(args: List<String>): Pair<ByteArray, org.attache.link.HostLink.Exit>? = link()?.call(args)?.also { org.attache.link.timingStep("answered") }
 
     private suspend fun keepHostLink(path: String) {
         val open = hostChannel ?: return
@@ -700,9 +711,10 @@ class TmuxControl(
                                     }
                                     _completedDownloads.tryEmit(received)
                                     kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                                        val way = if (cameByStorage.remove(remotePath.trim())) "（经云存储）" else ""
                                         android.widget.Toast.makeText(
                                             ctx,
-                                            "📥 Attaché 已收到文件: ${received.name}",
+                                            "📥 Attaché 已收到文件: ${received.name}$way",
                                             android.widget.Toast.LENGTH_LONG,
                                         ).show()
                                     }
@@ -925,6 +937,7 @@ class TmuxControl(
 
     /** Sends any file — a photo, a video, a PDF — to `/tmp` on the host,
      * read a chunk at a time, and answers its path there. */
+
     /**
      * A way to open SFTP sessions for one transfer, and to close them all
      * after: null when there is no attache-host to run `sftp` with.
@@ -945,8 +958,34 @@ class TmuxControl(
     }
 
     /**
-     * A file from the phone to `/tmp` on the host; its path there. Over
-     * SFTP on the second connection, carrying on after a dropped session;
+     * attache-host's `storage`, when a file is better off not going through
+     * SSH: the way to the host is a relay right now, asked for each file
+     * because the phone moves. Null else, and without the link.
+     */
+    private suspend fun storageHost(): StorageHost? {
+        if (!StorageTransfer.isRelayed(routeNow())) return null
+        val link = link() ?: return null
+        return { args, onLine ->
+            val pending = java.io.ByteArrayOutputStream()
+            link.stream(listOf("storage") + args) { bytes ->
+                for (b in bytes) {
+                    if (b != '\n'.code.toByte()) {
+                        pending.write(b.toInt())
+                        continue
+                    }
+                    // An attache-host from before `storage` answers in words.
+                    val line = runCatching { org.json.JSONObject(pending.toString("UTF-8")) }.getOrNull()
+                    pending.reset()
+                    if (line != null) onLine(line)
+                }
+            } != null
+        }
+    }
+
+    /**
+     * A file from the phone to `/tmp` on the host; its path there. Through
+     * the host's cloud storage when it has one and a relay is in the way,
+     * else over SFTP on the second connection, carrying on after a dropped session;
      * the old way (an exec channel on this connection) only when SFTP
      * could not even start.
      */
@@ -954,6 +993,10 @@ class TmuxControl(
         source: UploadSource,
         onProgress: (uploadedBytes: Long, totalBytes: Long) -> Unit = { _, _ -> },
     ): String? {
+        storageHost()?.let { host -> StorageTransfer.upload(host, source, onProgress) }?.let {
+            org.attache.link.timingAttr("via", "storage")
+            return it
+        }
         val (open, closeAll) = sftpSessions() ?: return upload(source, onProgress)
         val rand = "%04x".format(kotlin.random.Random.nextInt(0x10000))
         val remote = "/tmp/attache-${System.currentTimeMillis()}-$rand-${source.remoteName}"
@@ -975,7 +1018,9 @@ class TmuxControl(
     }
 
     /**
-     * A file from the host into [output]. Over SFTP on the second
+     * A file from the host into [output]. Through the host's cloud storage
+     * when it has one and a relay is in the way, else (or for what is left
+     * when that fails half-way) over SFTP on the second
      * connection, carrying on after a dropped session; the old way (`cat` on
      * a connection of its own) only when SFTP could not even start, so
      * nothing is written twice.
@@ -986,12 +1031,22 @@ class TmuxControl(
         onProgress: (downloadedBytes: Long, totalBytes: Long) -> Unit = { _, _ -> },
     ): Boolean {
         val trimmed = remotePath.trim()
-        val (open, closeAll) = sftpSessions() ?: return download(remotePath, output, onProgress)
+        val rest = storageHost()?.let { host ->
+            kotlinx.coroutines.withContext(org.attache.link.TimingContext("recv:$trimmed", "storage")) {
+                val left = StorageTransfer.download(host, trimmed, output, onProgress)
+                org.attache.link.timingAttr("via", if (left == null) "storage" else "ssh: ${left.why}")
+                if (left != null) Timber.i("not through the storage after %d bytes: %s", left.from, left.why)
+                if (left == null) cameByStorage += trimmed
+                left
+            } ?: return true
+        }
+        val from = rest?.from ?: 0L
+        val (open, closeAll) = sftpSessions() ?: return from == 0L && download(remotePath, output, onProgress)
         // SFTP has no `~`: relative paths are from the server's folder, HOME.
         val path = if (trimmed.startsWith("~/")) trimmed.removePrefix("~/") else trimmed
         return kotlinx.coroutines.withContext(org.attache.link.TimingContext("recv:$trimmed", "sftp")) {
             try {
-                SftpTransfer.download(open, path, output, onProgress)
+                SftpTransfer.download(open, path, output, from, rest?.size ?: 0L, onProgress)
                 true
             } catch (e: TransferFailed) {
                 Timber.w(e, "sftp download failed after %d bytes", e.done)
@@ -2010,9 +2065,11 @@ class TmuxControl(
         private const val MIN_SCROLL_INTERVAL_MS = 8L
 
         /** An upload of a 0.6 MB binary over a relayed 5G link, with room. */
+
         /** How long a watch or question waits for the link being opened
          * before it takes a channel of its own. */
         private const val LINK_WAIT_MS = 3_000L
+
         /** How long a reconnect's flow waits for the link before it is left
          * to be swept as abandoned. */
         private const val LINK_READY_WAIT_MS = 60_000L

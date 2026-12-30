@@ -191,14 +191,18 @@ object Timing : PostSource {
  * on, once each (see [step]), so the steps every path shares are timed
  * without each caller marking them.
  */
-class TimingContext(val flow: String, val part: String) :
-    kotlin.coroutines.AbstractCoroutineContextElement(TimingContext) {
+class TimingContext(val flow: String, val part: String) : kotlin.coroutines.AbstractCoroutineContextElement(TimingContext) {
     companion object Key : kotlin.coroutines.CoroutineContext.Key<TimingContext>
 }
 
 /** Marks "<part>: [what]" in the flow the running coroutine is timing, if any. */
 suspend fun timingStep(what: String) {
     kotlinx.coroutines.currentCoroutineContext()[TimingContext]?.let { Timing.markOnce(it.flow, "${it.part}: $what") }
+}
+
+/** Notes [name] on the flow the running coroutine is timing, if any. */
+suspend fun timingAttr(name: String, value: Any) {
+    kotlinx.coroutines.currentCoroutineContext()[TimingContext]?.let { Timing.attr(it.flow, name, value) }
 }
 
 /**
