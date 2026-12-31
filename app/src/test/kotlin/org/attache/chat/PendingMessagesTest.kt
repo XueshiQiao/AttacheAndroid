@@ -51,6 +51,14 @@ class PendingMessagesTest {
         assertTrue(PendingMessages.confirmed(pending(1, "/context", "a2"), items + user("u3", "/context")))
     }
 
+    /** The owner's report, 2026-12-31: a `/resume` that worked is written in
+     * neither conversation, and stood under the new one unconfirmed. */
+    @Test
+    fun aCommandIsLetGoWhenTheConversationChangesAndAMessageIsNot() {
+        val stillWaiting = listOf(pending(1, "/resume 1f", "a1"), pending(2, "after the clear", "a1"), pending(3, "see /tmp/x", "a1"))
+        assertEquals(listOf(2L, 3L), PendingMessages.keptAfterMove(stillWaiting).map { it.id })
+    }
+
     @Test
     fun imagesAloneAreConfirmedByTheNextPrompt() {
         val p = PendingMessage(1, "(2 images)", 0L, match = "", anchorKey = "a1")

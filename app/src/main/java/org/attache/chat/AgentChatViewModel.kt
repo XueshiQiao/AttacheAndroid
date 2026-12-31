@@ -91,6 +91,16 @@ internal object PendingMessages {
         }
     }
 
+    /**
+     * Those still waited for once the pane is on another conversation. A
+     * command that moved it there is over, and nothing will write it down:
+     * Claude puts a `/resume` that worked in neither transcript, and it stood
+     * under the resumed conversation as "Not confirmed yet" for good
+     * (2026-12-31, on the desktop first). A message may still arrive here, as
+     * one sent right after a `/clear` does.
+     */
+    fun keptAfterMove(pendingMessages: List<PendingMessage>): List<PendingMessage> = pendingMessages.filterNot { it.match.startsWith("/") }
+
     fun interleave(items: List<ChatItem>, pending: List<PendingMessage>): List<Any> {
         val keys = items.mapTo(HashSet()) { it.key }
         val byAnchor = pending.filter { it.anchorKey in keys }.groupBy { it.anchorKey }
@@ -144,6 +154,8 @@ data class AgentChatUiState(
     /** The pane as it looks now, colour codes and all, for an agent whose
      * conversation cannot be read: null while there is a transcript. */
     val mirror: List<String>? = null,
+    /** The conversations the agent can go back to, while the list is open. */
+    val resumeSheet: ResumeSheetState? = null,
 )
 
 /**
@@ -366,6 +378,10 @@ class AgentChatViewModel @Inject constructor(
         // pasted newline is a new line in the agent's box, not a send.
         val words = draft.replace("\r\n", "\n").trim()
         // Every Send is timed, a refused one too: the reason is the outcome.
+        if (SavedConversations.asksForList(words) && _uiState.value.images.isEmpty() && canResume()) {
+            editDraft("")
+            return openConversations()
+        }
         val timing = sendTimingKey(nextPendingId)
         org.attache.link.Timing.start(timing, "send message")
         val tmux = control
@@ -452,6 +468,68 @@ class AgentChatViewModel @Inject constructor(
             sendTyped -= pending.id
             sendSeen -= pending.id
             _uiState.update { s -> s.copy(pending = s.pending.map { if (it.id == pending.id) it.copy(unconfirmed = true) else it }) }
+        }
+    }
+
+    /** Whether attache-host lists this agent's conversations. */
+    fun canResume(): Boolean = _uiState.value.agent?.kind in FOLLOWED
+
+    /** Opens the list of conversations the agent can go back to and asks the
+     * host for it. Nothing is typed into the agent. */
+    fun openConversations() {
+        val tmux = control
+        if (tmux == null) {
+            _uiState.update { it.copy(notice = "Not connected to the host") }
+            return
+        }
+        _uiState.update { it.copy(resumeSheet = ResumeSheetState()) }
+        viewModelScope.launch {
+            val (savedRows, whyNone) = try {
+                AttacheHost.savedConversations(tmux, paneId)
+            } catch (e: Exception) {
+                if (e is CancellationException) currentCoroutineContext().ensureActive()
+                SavedConversations.parseList(null)
+            }
+            _uiState.update { s -> s.copy(resumeSheet = s.resumeSheet?.copy(savedRows = savedRows, noteText = whyNone)) }
+        }
+    }
+
+    /** Puts the list away; an agent already told to resume goes on. */
+    fun closeConversations() {
+        _uiState.update { it.copy(resumeSheet = null) }
+        lastScreen?.let(::onScreen)
+    }
+
+    /** Has the agent go back to [savedConversation]. The page follows when the
+     * agent has: its watch names the other transcript. */
+    fun resumeConversation(savedConversation: SavedConversation) {
+        val tmux = control ?: return
+        if (_uiState.value.resumeSheet?.resumingId != null) return
+        _uiState.update { s -> s.copy(resumeSheet = s.resumeSheet?.copy(resumingId = savedConversation.conversationId, noteText = null)) }
+        viewModelScope.launch {
+            val resumeOutcome = try {
+                AttacheHost.resumeConversation(tmux, paneId, savedConversation.conversationId)
+            } catch (e: Exception) {
+                if (e is CancellationException) currentCoroutineContext().ensureActive()
+                SavedConversations.parseOutcome(null)
+            }
+            when (resumeOutcome) {
+                ResumeOutcome.Resumed -> closeConversations()
+
+                ResumeOutcome.AsksFirst -> {
+                    closeConversations()
+                    _uiState.update { it.copy(notice = "The agent asks something before it resumes this one; answer it here") }
+                }
+
+                is ResumeOutcome.NotResumed -> {
+                    _uiState.update { s ->
+                        // The list was put away meanwhile: said on the page then.
+                        s.resumeSheet?.let { s.copy(resumeSheet = it.copy(resumingId = null, noteText = resumeOutcome.noteText)) }
+                            ?: s.copy(notice = resumeOutcome.noteText)
+                    }
+                    lastScreen?.let(::onScreen)
+                }
+            }
         }
     }
 
@@ -789,22 +867,33 @@ class AgentChatViewModel @Inject constructor(
     }
 
     /**
-     * What attache-host read off the screen. The approval dock and the panel
-     * dock follow the agent's phase as before: a menu is answered only while
-     * Claude says it waits, and so is a question; a panel is offered only
-     * while it neither waits nor works.
+     * What attache-host read off the screen. The docks follow the agent's
+     * phase: a question is answered only while Claude says it waits, a panel
+     * offered only while it neither waits nor works, and a menu is shown
+     * unless it works. A menu does not need Claude to say it waits: what it
+     * asks outside a turn ("Resume this conversation?") is one too, and read
+     * as a menu it was not a panel either, so nothing of it was shown. The
+     * digit is pressed only on the very menu shown (`approval:<fp>`).
      */
     private fun onScreen(reading: ScreenReading) {
         lastScreen = reading
         _uiState.update { s ->
             val phase = s.agent?.phase
             s.copy(
-                prompt = if (phase == AgentPhase.NEEDS_YOU) reading.approval else null,
+                prompt = if (s.agent != null && phase != AgentPhase.WORKING) reading.approval else null,
                 question = if (phase == AgentPhase.NEEDS_YOU) reading.question else null,
                 activity = if (phase == AgentPhase.WORKING) reading.activity else null,
-                panel = if (s.agent != null && phase != AgentPhase.NEEDS_YOU && phase != AgentPhase.WORKING) reading.panel else null,
+                panel = if (s.agent != null && phase != AgentPhase.NEEDS_YOU && phase != AgentPhase.WORKING &&
+                    // What it draws while it opens another conversation is
+                    // nothing for the person.
+                    s.resumeSheet?.resumingId == null
+                ) {
+                    reading.panel
+                } else {
+                    null
+                },
                 suggestion = if (s.agent != null && phase != AgentPhase.NEEDS_YOU && phase != AgentPhase.WORKING &&
-                    reading.panel == null
+                    reading.panel == null && reading.approval == null
                 ) {
                     reading.suggestion
                 } else {
@@ -895,7 +984,24 @@ class AgentChatViewModel @Inject constructor(
         // Another conversation in the same pane (a `/clear` starts a new
         // file) shows only itself: the one before it leaves the page at once.
         if (livePath != null && livePath != path) {
-            _uiState.update { it.copy(items = emptyList(), transcript = TranscriptStatus.LOADING, earlierNotLoaded = false) }
+            val stillPending = PendingMessages.keptAfterMove(_uiState.value.pending)
+            for (movedOn in _uiState.value.pending - stillPending.toSet()) unsure.remove(movedOn.id)?.let(::letGo)
+            // When the other conversation last moved says nothing of this one:
+            // its last turn read "3h15m" for a frame or two, until its own
+            // status came (seen on a recording, 2026-12-31). The model and the
+            // rest stay, so the heading does not blink.
+            transcriptStatus = transcriptStatus?.copy(turn = null, lastAt = null)
+            _uiState.update {
+                it.copy(
+                    status = it.status?.copy(turn = null, lastAt = null),
+                    items = emptyList(),
+                    transcript = TranscriptStatus.LOADING,
+                    earlierNotLoaded = false,
+                    pending = PendingMessages.keptAfterMove(it.pending),
+                    // It has moved, whether or not the host's answer came.
+                    resumeSheet = it.resumeSheet?.takeIf { sheetState -> sheetState.resumingId == null },
+                )
+            }
         }
         livePath = path
         val kind = transcriptKind ?: _uiState.value.agent?.kind ?: "claude"

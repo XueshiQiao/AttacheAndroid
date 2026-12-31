@@ -409,6 +409,22 @@ object AttacheHost {
         return parseInput(lines(tmux, "input $pane --text $b64 --enter"))
     }
 
+    /** What the agent in [paneId] can go back to, or why there is no list. */
+    suspend fun savedConversations(tmux: TmuxControl, paneId: String): Pair<List<SavedConversation>?, String?> {
+        require(PANE.matches(paneId)) { "not a pane id" }
+        return SavedConversations.parseList(lines(tmux, "conversations $paneId"))
+    }
+
+    /**
+     * Makes the agent in [paneId] go back to a conversation. attache-host types
+     * the agent's own `/resume <id>`, checked to be alone in its input box,
+     * and answers once the agent's own record says it is on it, or after 30 s.
+     */
+    suspend fun resumeConversation(tmux: TmuxControl, paneId: String, conversationId: String): ResumeOutcome {
+        require(PANE.matches(paneId) && ID.matches(conversationId)) { "not a pane or a conversation id" }
+        return SavedConversations.parseOutcome(lines(tmux, "resume $paneId --to $conversationId"))
+    }
+
     /**
      * Presses [key] in [pane], but only while [condition] holds on the host,
      * checked holding the pane right before the key goes out: what the phone

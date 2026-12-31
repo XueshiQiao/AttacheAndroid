@@ -209,6 +209,25 @@ fun AgentChatScreen(
         state.status?.let { st -> StatusSheet(st, agent = state.agent, onDismiss = { showStatus = false }) } ?: run { showStatus = false }
     }
     if (showAppearance) ChatAppearanceDialog(onDismiss = { showAppearance = false })
+    ResumeSheet(
+        sheetState = state.resumeSheet,
+        onPick = { savedConversation ->
+            val otherPane = savedConversation.openPane
+            when {
+                savedConversation.isHere -> viewModel.closeConversations()
+
+                // Two agents on one conversation do not see each other's
+                // work, so the page goes to the one that has it.
+                otherPane != null -> {
+                    viewModel.closeConversations()
+                    onOpenAgent(state.allAgents.firstOrNull { it.paneId == otherPane } ?: newWindowPane(otherPane, savedConversation.openWindow))
+                }
+
+                else -> viewModel.resumeConversation(savedConversation)
+            }
+        },
+        onDismiss = viewModel::closeConversations,
+    )
     val snackbar = remember { SnackbarHostState() }
     LaunchedEffect(state.notice) {
         state.notice?.let {
@@ -597,12 +616,12 @@ fun AgentChatScreen(
                 state.panel?.let { panel ->
                     PanelDock(panel, onKey = viewModel::panelKey)
                 }
-                if (state.agent?.phase == AgentPhase.NEEDS_YOU) {
-                    val prompt = state.prompt
+                val prompt = state.prompt
+                if (prompt != null) {
+                    PromptDock(prompt, onAnswer = viewModel::answer)
+                } else if (state.agent?.phase == AgentPhase.NEEDS_YOU) {
                     val question = state.question
-                    if (prompt != null) {
-                        PromptDock(prompt, onAnswer = viewModel::answer)
-                    } else if (question != null) {
+                    if (question != null) {
                         QuestionDock(
                             question,
                             onChoose = viewModel::choose,
@@ -616,7 +635,7 @@ fun AgentChatScreen(
                 Composer(
                     enabled = state.connection == ChatConnection.READY && !state.linkLost && !state.paneGone && !state.agentExited &&
                         !state.starting &&
-                        state.agent?.phase != AgentPhase.NEEDS_YOU && state.panel == null,
+                        state.agent?.phase != AgentPhase.NEEDS_YOU && prompt == null && state.panel == null,
                     agentName = state.agent?.kind?.replaceFirstChar { it.uppercase() } ?: "the agent",
                     images = state.images,
                     onPickImages = {
@@ -637,6 +656,7 @@ fun AgentChatScreen(
                     text = viewModel.draft,
                     onTextChange = viewModel::editDraft,
                     sending = viewModel.sending,
+                    onOpenConversations = if (viewModel.canResume()) viewModel::openConversations else null,
                     onSend = {
                         // What the person just sent is always brought into view,
                         // wherever they had scrolled to.
@@ -1897,6 +1917,7 @@ internal fun Composer(
     recents: List<Pair<AgentPane, Long>> = emptyList(),
     onPickRecent: (AgentPane) -> Unit = {},
     suggestion: String? = null,
+    onOpenConversations: (() -> Unit)? = null,
 ) {
     val keyboard = LocalSoftwareKeyboardController.current
     val focus = LocalFocusManager.current
@@ -1986,9 +2007,14 @@ internal fun Composer(
                                 },
                                 onClick = {
                                     commandsOpen = false
-                                    // Into the box rather than sent, so arguments
-                                    // can follow and nothing runs by accident.
-                                    onTextChange(command.text + " ")
+                                    if (onOpenConversations != null && SavedConversations.asksForList(command.text)) {
+                                        // A list to look at: nothing runs yet.
+                                        onOpenConversations()
+                                    } else {
+                                        // Into the box rather than sent, so arguments
+                                        // can follow and nothing runs by accident.
+                                        onTextChange(command.text + " ")
+                                    }
                                 },
                             )
                         }

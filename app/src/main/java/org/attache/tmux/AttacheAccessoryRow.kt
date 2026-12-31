@@ -1286,7 +1286,7 @@ data class SlashCommand(val text: String, val summary: String, val only: String?
 val AGENT_SLASH_COMMANDS = listOf(
     SlashCommand("/clear", "New conversation"),
     SlashCommand("/compact", "Summarise to free context"),
-    SlashCommand("/resume", "Earlier conversation", only = "Claude"),
+    SlashCommand("/resume", "Earlier conversation"),
     SlashCommand("/model", "Switch model"),
     SlashCommand("/context", "Context usage", only = "Claude"),
     SlashCommand("/usage", "Quota and rate limits"),
