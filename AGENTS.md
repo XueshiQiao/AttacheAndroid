@@ -61,6 +61,8 @@ Do not overwrite unrelated local changes. Keep edits scoped to the requested beh
    - It is built from `tsnet-bridge/` by `scripts/build-tsnet.sh` and never committed (the owner's global gitignore ignores `*.so`). The Gradle task `buildTsnet`, which `preBuild` depends on, runs the script on every build — never judged up to date, the owner's rule (2026-12-10); with Go's build cache it takes 0.5–1.7 s — and fails the build when it cannot: it needs Go and the NDK. Do not remove that dependency or build around it.
    - Why: b138 (2026-12-09) was assembled in a fresh git worktree, which had no copy of the library, and packaging took jniLibs as it was. The APK installed fine and the app could reach no Tailscale address; the network card said "this device's architecture has no libattache_tsnet.so". Before sending any APK, `unzip -l <apk> | grep libattache_tsnet` must list it.
 
+7. **No ribbon on the icon** (the owner, 2026-12-31): the debug APK is the one that is used, so its icon is the plain one. The `easylauncher` plugin, which drew "debug" over it, was taken out; do not put it back.
+
 ## The app carries no attache-host
 
 The phone works only beside the TUI (XueshiQiao/Attache `AGENTS.md`, "The

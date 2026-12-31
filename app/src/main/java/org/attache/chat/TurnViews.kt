@@ -104,7 +104,7 @@ private fun rememberEpochNow(ticking: Boolean): Long {
  * drawn with an orange border and ground and a solid "cache lost" badge.
  */
 @Composable
-internal fun TurnFooterRow(footer: TurnFooter, modifier: Modifier = Modifier) {
+internal fun TurnFooterRow(footer: TurnFooter, modifier: Modifier = Modifier, onFork: ((ForkPlace) -> Unit)? = null) {
     val resources = LocalResources.current
     val words = remember(resources) { TurnWords(resources) }
     val now = rememberEpochNow(ticking = footer.running)
@@ -203,6 +203,8 @@ internal fun TurnFooterRow(footer: TurnFooter, modifier: Modifier = Modifier) {
                         .padding(start = 8.dp, top = 2.dp, bottom = 2.dp),
                 )
             }
+            // Nor is a turn still going one to fork from.
+            if (onFork != null && !footer.running) ForkAction(head, onPlace = onFork)
             if (canOpen) {
                 Text(if (open) "▴" else "▾", style = head, color = dim.copy(alpha = 0.6f), modifier = Modifier.padding(start = 6.dp))
             }

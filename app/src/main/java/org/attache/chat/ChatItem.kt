@@ -71,7 +71,9 @@ sealed interface ChatItem {
         val raw: String = text,
     ) : ChatItem
 
-    data class Note(override val key: String, val text: String) : ChatItem
+    /** [conversation] (attache-host 0.6.3): the one this was copied from, on
+     * the line where a copy goes on by itself. */
+    data class Note(override val key: String, val text: String, val conversation: String? = null) : ChatItem
 }
 
 /** One line of a file change: [kind] is `+`, `-`, a space for context, or

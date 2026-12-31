@@ -153,6 +153,7 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -175,6 +176,7 @@ import org.attache.tmux.AttacheFileStorage
 import org.attache.tmux.FileDownloadProgress
 import org.attache.tmux.MAX_ATTACHED_IMAGES
 import org.attache.tmux.PendingImageAttachment
+import org.connectbot.R
 import org.connectbot.ui.LocalTerminalManager
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -236,6 +238,14 @@ fun AgentChatScreen(
         }
     }
     val openTerminal = { viewModel.openInTerminal(onOpenTerminal) }
+    // Only Claude's conversations, so far. The copy's page waits there for it
+    // to start, as after a new window.
+    val forkTo: ((ForkCut, ForkPlace) -> Unit)? = if (state.agent?.kind == "claude" && !state.agentExited) {
+        { forkCut, forkPlace -> viewModel.fork(forkCut, forkPlace) { made -> onOpenAgent(newWindowPane(made.paneId, made.windowId)) } }
+    } else {
+        null
+    }
+    val originalClosed = stringResource(R.string.chat_fork_original_closed)
     val follow = remember { FollowState() }
     val context = LocalContext.current
     // Photos and videos from the system photo picker (the gallery, a tap
@@ -505,6 +515,7 @@ fun AgentChatScreen(
                         state.agent?.takeIf { it.kind.isNotEmpty() }?.let { agent ->
                             SplitButton(
                                 agentLabel = WindowName.label(agent.kind),
+                                onFork = forkTo?.let { fork -> { forkPlace -> fork(ForkCut.AllTurns, forkPlace) } },
                                 onSplit = { down, shell ->
                                     viewModel.split(down, shell) { made ->
                                         val pane = made.pane
@@ -593,12 +604,21 @@ fun AgentChatScreen(
 
                         state.transcript == TranscriptStatus.LOADING && state.items.isEmpty() -> Centered("Loading…", progress = true)
 
+                        state.items.isEmpty() && state.pending.isEmpty() -> Centered(stringResource(R.string.chat_nothing_said))
+
                         // The files a reply names are on this host, and a
                         // relative one is under this agent's folder.
                         else -> CompositionLocalProvider(
                             LocalChatMedia provides ChatMediaSource(tmux, viewModel.hostId.toString(), state.agent?.path.orEmpty()),
                         ) {
-                            Conversation(state, follow, onLoadEarlier = viewModel::loadEarlier, onPutBack = viewModel::putBack)
+                            Conversation(
+                                state,
+                                follow,
+                                onLoadEarlier = viewModel::loadEarlier,
+                                onPutBack = viewModel::putBack,
+                                onFork = forkTo,
+                                onOpenOriginal = { original -> if (original != null) onOpenAgent(original) else viewModel.reportNotice(originalClosed) },
+                            )
                         }
                     }
                 }
@@ -686,6 +706,8 @@ internal fun Conversation(
     follow: FollowState,
     onLoadEarlier: () -> Unit,
     onPutBack: (PendingMessage) -> Unit = {},
+    onFork: ((ForkCut, ForkPlace) -> Unit)? = null,
+    onOpenOriginal: (AgentPane?) -> Unit = {},
 ) {
     // Newest at the bottom: a reversed layout, so index 0 is the last row.
     val working = state.agent?.phase == AgentPhase.WORKING && !state.agentExited
@@ -738,9 +760,14 @@ internal fun Conversation(
                         row.text,
                         caption = messageCaption(row, if (row.queued) "Sent while it was working" else null),
                         modifier = Modifier.padding(top = TURN_GAP),
+                        // One sent into a turn has no whole turn before it.
+                        onFork = onFork?.takeIf { !row.queued }?.let { fork -> { forkPlace -> fork(ForkCut.Before(row.key), forkPlace) } },
                     )
 
-                    is TurnFooter -> TurnFooterRow(row)
+                    is TurnFooter -> TurnFooterRow(
+                        row,
+                        onFork = onFork?.let { fork -> { forkPlace -> fork(ForkCut.Through(row.promptKey), forkPlace) } },
+                    )
 
                     is PendingMessage -> UserBubble(
                         row.text,
@@ -764,13 +791,7 @@ internal fun Conversation(
 
                     is ChatItem.ToolStep -> ToolRow(row)
 
-                    is ChatItem.Note -> Text(
-                        row.text,
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        textAlign = TextAlign.Center,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
+                    is ChatItem.Note -> NoteRow(row, state.allAgents, onOpenOriginal)
 
                     EarlierMarker -> EarlierRow(loading = state.loadingEarlier, loadedCount = state.items.size, onLoad = onLoadEarlier)
                 }
@@ -825,6 +846,23 @@ internal fun Conversation(
 }
 
 private fun isPrompt(row: Any) = row is ChatItem.UserText || row is PendingMessage
+
+/** What happened between turns. Where a copy leaves its original, the
+ * original by the name it has now, and a tap goes to it. */
+@Composable
+private fun NoteRow(note: ChatItem.Note, agents: List<AgentPane>, onOpenOriginal: (AgentPane?) -> Unit) {
+    val original = note.conversation?.let { id -> agents.firstOrNull { it.conversation == id } }
+    Text(
+        if (original != null) stringResource(R.string.chat_forked_from, original.title) else note.text,
+        style = MaterialTheme.typography.labelMedium,
+        color = if (original != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+        textAlign = TextAlign.Center,
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(enabled = note.conversation != null) { onOpenOriginal(original) }
+            .padding(vertical = 4.dp),
+    )
+}
 
 /**
  * Which of the person's messages the up and down buttons go to. The list is
@@ -1242,7 +1280,14 @@ internal class RowHold(
 }
 
 @Composable
-private fun UserBubble(text: String, modifier: Modifier = Modifier, caption: AnnotatedString? = null, faded: Boolean = false, onCaption: (() -> Unit)? = null) {
+private fun UserBubble(
+    text: String,
+    modifier: Modifier = Modifier,
+    caption: AnnotatedString? = null,
+    faded: Boolean = false,
+    onCaption: (() -> Unit)? = null,
+    onFork: ((ForkPlace) -> Unit)? = null,
+) {
     Column(horizontalAlignment = Alignment.End, modifier = modifier.fillMaxWidth()) {
         Surface(
             shape = RoundedCornerShape(16.dp, 16.dp, 4.dp, 16.dp),
@@ -1253,13 +1298,21 @@ private fun UserBubble(text: String, modifier: Modifier = Modifier, caption: Ann
                 Text(text, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp))
             }
         }
-        caption?.let {
-            Text(
-                it,
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = if (onCaption != null) Modifier.clickable(onClick = onCaption).padding(vertical = 8.dp) else Modifier,
-            )
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            // Before the caption: at the row's end the button that jumps to
+            // the message above lies over it, and took the tap (seen on the
+            // emulator with the last message, at the bottom of the list).
+            onFork?.let { ForkAction(MaterialTheme.typography.labelSmall, onPlace = it, wordPadding = PaddingValues(end = 8.dp, top = 2.dp, bottom = 2.dp)) }
+            caption?.let {
+                Text(
+                    it,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier
+                        .weight(1f, fill = false)
+                        .then(if (onCaption != null) Modifier.clickable(onClick = onCaption).padding(vertical = 8.dp) else Modifier),
+                )
+            }
         }
     }
 }
@@ -1691,9 +1744,10 @@ private fun QuestionAnswerRow(option: QuestionPrompt.Option, checkbox: Boolean?,
 }
 
 /** The split menu: the agent again beside or below, as a new conversation,
- * or a shell (docs/split-panes.md in the desktop repository). */
+ * or a shell (docs/split-panes.md in the desktop repository); and with
+ * [onFork] a copy of this one, every finished turn of it. */
 @Composable
-private fun SplitButton(agentLabel: String, onSplit: (down: Boolean, shell: Boolean) -> Unit) {
+private fun SplitButton(agentLabel: String, onSplit: (down: Boolean, shell: Boolean) -> Unit, onFork: ((ForkPlace) -> Unit)? = null) {
     var open by remember { mutableStateOf(false) }
     Box {
         IconButton(onClick = { open = true }) {
@@ -1713,6 +1767,13 @@ private fun SplitButton(agentLabel: String, onSplit: (down: Boolean, shell: Bool
                         onSplit(down, shell)
                     },
                 )
+            }
+            if (onFork != null) {
+                HorizontalDivider()
+                ForkPlaceItems { forkPlace ->
+                    open = false
+                    onFork(forkPlace)
+                }
             }
         }
     }

@@ -74,7 +74,10 @@ internal data class TurnFooter(
     val running: Boolean,
     /** The agent's words in the turn, for Copy. */
     val copy: String,
-)
+) {
+    /** The message that started the turn, by its row's key. */
+    val promptKey: String get() = key.removePrefix("turn:")
+}
 
 /**
  * Where each turn ends and which numbers belong to it — the desktop TUI's
@@ -120,8 +123,10 @@ internal object TurnFooters {
             // A compaction at the end of the range happened after the turn —
             // an idle one comes an hour after the last reply — so the line
             // goes above its note, not below it.
+            // So did what comes where a copy leaves its original.
             val last = (i + 1 until stop).reversed().firstOrNull { k ->
-                (rows[k] as? ChatItem.Note)?.text != COMPACTED
+                val note = rows[k] as? ChatItem.Note
+                note?.text != COMPACTED && note?.conversation == null
             } ?: (stop - 1)
             footers[last] = TurnFooter(
                 key = "turn:${start.key}",

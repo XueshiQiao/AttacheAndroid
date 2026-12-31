@@ -17,7 +17,9 @@
 
 package org.connectbot.ui.navigation
 
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.runtime.Composable
@@ -27,7 +29,6 @@ import androidx.lifecycle.Lifecycle
 import androidx.navigation.NavBackStackEntry
 import androidx.navigation.NavController
 import androidx.navigation.NavHostController
-import org.attache.tailscale.TailscaleScreen
 import androidx.navigation.NavOptions
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
@@ -38,6 +39,7 @@ import org.attache.chat.AgentChatScreen
 import org.attache.chat.AgentChatViewModel
 import org.attache.chat.AgentListScreen
 import org.attache.chat.ChatTheme
+import org.attache.tailscale.TailscaleScreen
 import org.connectbot.data.EntityIds
 import org.connectbot.data.entity.Host
 import org.connectbot.ui.screens.colors.ColorsScreen
@@ -66,6 +68,10 @@ import timber.log.Timber
 import java.util.UUID
 
 private const val PUSH_MS = 300
+private const val AGENT_FADE_MS = 220
+
+/** One agent's chat page. */
+private const val CHAT_PAGE = "${NavDestinations.CHAT}/{${NavArgs.HOST_ID}}/{${AgentChatViewModel.PANE_ARG}}"
 
 /** The page a push goes over: a third of the way left, as on iOS. */
 private fun pushedUnder() = slideOutHorizontally(tween(PUSH_MS)) { -it / 3 }
@@ -209,11 +215,17 @@ fun ConnectBotNavHost(
             }
 
             composable(
-                route = "${NavDestinations.CHAT}/{${NavArgs.HOST_ID}}/{${AgentChatViewModel.PANE_ARG}}",
+                route = CHAT_PAGE,
                 arguments = listOf(
                     navArgument(NavArgs.HOST_ID) { type = NavType.StringType },
                     navArgument(AgentChatViewModel.PANE_ARG) { type = NavType.StringType },
                 ),
+                // From one agent to another the page left stays whole under
+                // the one that fades in. The default fades both at once, and
+                // the dark window behind them showed through: half a second
+                // of grey over a light page (a recording, 2026-12-31).
+                enterTransition = { if (initialState.destination.route == CHAT_PAGE) fadeIn(tween(AGENT_FADE_MS)) else null },
+                exitTransition = { if (targetState.destination.route == CHAT_PAGE) ExitTransition.KeepUntilTransitionsFinished else null },
             ) { entry ->
                 val chatHostId = entry.arguments?.getString(NavArgs.HOST_ID)
                 ChatTheme {

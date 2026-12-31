@@ -357,6 +357,16 @@ object AttacheHost {
         )
     }
 
+    /** A copy of the conversation in [paneId], opened at [forkPlace]
+     * ([ConversationFork]). A long one takes the host seconds to write. */
+    suspend fun fork(tmux: TmuxControl, paneId: String, forkCut: ForkCut, forkPlace: ForkPlace): ForkOutcome {
+        require(PANE.matches(paneId)) { "not a pane id" }
+        val sessionId = if (forkPlace == ForkPlace.WINDOW) tmux.query("display-message -p -t $paneId '#{session_id}'").firstOrNull()?.trim() else null
+        val hostWords = ConversationFork.hostWords(paneId, forkCut, forkPlace, sessionId)
+            ?: return ForkOutcome.NotForked("That message is not in the conversation any more")
+        return ConversationFork.parseOutcome(lines(tmux, hostWords))
+    }
+
     /** What saving [window] (`@7`) would start from; null when the host could not say. */
     suspend fun draftProject(tmux: TmuxControl, window: String): ProjectDraft? {
         if (!WINDOW_ID.matches(window)) return null
@@ -663,7 +673,7 @@ object AttacheHost {
 
             "output" -> ChatItem.CommandOutput(key, o.optString("text"), isError = o.optBoolean("error"), raw = o.optString("raw"))
 
-            "note" -> ChatItem.Note(key, o.optString("text"))
+            "note" -> ChatItem.Note(key, o.optString("text"), conversation = o.optString("conversation").takeIf(ID::matches))
 
             else -> null
         }

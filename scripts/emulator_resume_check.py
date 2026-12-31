@@ -113,6 +113,8 @@ class PhoneScreen:
 
 
 class ResumeCheck:
+    film_name = "resume"
+
     def __init__(self, run_folder, shots_folder):
         self.check_list, self.phone_screen, self.shots_folder = CheckList(), PhoneScreen(), shots_folder
         self.run_folder = run_folder
@@ -128,13 +130,18 @@ class ResumeCheck:
         os.makedirs(os.path.dirname(self.far_host))
         os.makedirs(self.work_folder)
         subprocess.run(["/bin/cp", HOST_PROGRAM, self.far_host], check=True, timeout=30)
+        self.start_agents()
+        self.start_sshd()
+
+    def start_agents(self):
         write_transcripts(self.far_home, self.work_folder)
         stand_in = [sys.executable, os.path.join(DESKTOP_TOOLS, "TuiResumeCheck/stand_in_claude.py")]
         self.agent_pane = self.tmux_server.run_tmux(
             "new-session", "-d", "-P", "-F", "#{pane_id}", "-s", "probe", "-n", "resumehere", "-x", "120", "-y", "45", "-c", self.work_folder, *stand_in, saved_id(1), self.key_log)
         self.tmux_server.run_tmux("new-window", "-d", "-t", "probe:", "-n", "elsewhere", "-c", self.work_folder, *stand_in, saved_id(3), self.key_log + ".other")
-        socket_path = self.tmux_server.run_tmux("display-message", "-p", "#{socket_path}")
 
+    def start_sshd(self):
+        socket_path = self.tmux_server.run_tmux("display-message", "-p", "#{socket_path}")
         run_adb("shell", "am", "force-stop", APP_PACKAGE)
         client_key = os.path.join(self.run_folder, "client.key")
         with open(os.open(client_key, os.O_CREAT | os.O_WRONLY, 0o600), "w", encoding="utf-8") as key_file:
@@ -191,7 +198,7 @@ class ResumeCheck:
                 shot_file.write(run_adb("exec-out", "screencap", "-p", as_bytes=True))
 
     def start_film(self):
-        """The list opening, searched and picked from, to look at frame by frame."""
+        """What follows, to look at frame by frame."""
         if self.shots_folder:
             self.film_process = subprocess.Popen([ADB_PROGRAM, "shell", "screenrecord", "--time-limit", "60", "/sdcard/attache-resume.mp4"], stdin=subprocess.DEVNULL)
             time.sleep(1)
@@ -202,7 +209,7 @@ class ResumeCheck:
             run_adb("shell", "pkill", "-INT", "screenrecord")
             self.film_process.wait(timeout=20)
             time.sleep(1)
-            run_adb("pull", "/sdcard/attache-resume.mp4", os.path.join(self.shots_folder, "phone-resume.mp4"))
+            run_adb("pull", "/sdcard/attache-resume.mp4", os.path.join(self.shots_folder, f"phone-{self.film_name}.mp4"))
             run_adb("shell", "rm", "/sdcard/attache-resume.mp4")
 
     def open_list(self):
@@ -215,17 +222,20 @@ class ResumeCheck:
         self.phone_screen.type_text(plain_text)
         return self.phone_screen.tap_node("^Send$")
 
+    def open_agent_list(self):
+        run_adb("shell", "am", "start", "-n", f"{APP_PACKAGE}/org.connectbot.ui.MainActivity")
+        host_node = self.phone_screen.find_node(f"^{re.escape(HOST_NICKNAME)}$", 30)
+        self.check_that("the test host is there", host_node)
+        # Its own button for the chat mode, whichever mode it was last opened in.
+        chat_buttons = [node_row for node_row in self.phone_screen.read_nodes() if node_row[3] == "Open as chat"]
+        nearest_button = min(chat_buttons, key=lambda node_row: abs(node_row[1] - host_node[1]))
+        run_adb("shell", "input", "tap", str(nearest_button[0]), str(nearest_button[1]))
+
     def check_app(self):
         phone_screen = self.phone_screen
         install_text = run_adb("install", "-r", APK_PATH, most_seconds=120)
         self.check_that("the APK is installed", "Success" in install_text)
-        run_adb("shell", "am", "start", "-n", f"{APP_PACKAGE}/org.connectbot.ui.MainActivity")
-        host_node = phone_screen.find_node(f"^{re.escape(HOST_NICKNAME)}$", 30)
-        self.check_that("the test host is there", host_node)
-        # Its own button for the chat mode, whichever mode it was last opened in.
-        chat_buttons = [node_row for node_row in phone_screen.read_nodes() if node_row[3] == "Open as chat"]
-        nearest_button = min(chat_buttons, key=lambda node_row: abs(node_row[1] - host_node[1]))
-        run_adb("shell", "input", "tap", str(nearest_button[0]), str(nearest_button[1]))
+        self.open_agent_list()
         self.check_that("its two agents are listed", phone_screen.find_node("^2 agents$", 40))
         phone_screen.tap_node("resumehere")
         self.check_that("the page shows the conversation it is on", phone_screen.find_node("the two loops are one", 30) and phone_screen.find_node("^Commands$"))
@@ -287,13 +297,13 @@ def real_server_state():
     return len(window_list.split())
 
 
-def run_checks():
+def run_checks(check_class=ResumeCheck):
     if run_adb("shell", "getprop", "sys.boot_completed").strip() != "1" or not run_adb("shell", "getprop", "ro.kernel.qemu").strip() + run_adb("shell", "getprop", "ro.boot.qemu").strip():
         print("no emulator is running")
         return 2
     panes_before = real_server_state()
     with tempfile.TemporaryDirectory(prefix="attache-phoneresume.", dir="/tmp", ignore_cleanup_errors=True) as run_folder:
-        resume_check = ResumeCheck(os.path.realpath(run_folder), sys.argv[1] if len(sys.argv) > 1 else "")
+        resume_check = check_class(os.path.realpath(run_folder), sys.argv[1] if len(sys.argv) > 1 else "")
         try:
             resume_check.start_host()
             resume_check.check_app()

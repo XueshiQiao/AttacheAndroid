@@ -165,7 +165,9 @@ class LiveConversation internal constructor(
                         continue
                     }
                     when (event.optString("t")) {
-                        "waiting" -> if (items.isEmpty()) _view.update { it.copy(state = TranscriptStatus.LOADING) }
+                        // There is no file until something is said: nothing is
+                        // being read, and the page says so.
+                        "waiting" -> if (items.isEmpty()) _view.update { it.copy(state = TranscriptStatus.LIVE) }
 
                         "hello" -> {
                             start = event.optLong("start")

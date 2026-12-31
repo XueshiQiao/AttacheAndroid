@@ -720,6 +720,51 @@ class AgentChatViewModel @Inject constructor(
         }
     }
 
+    /** A fork is being made: a second tap would make a second copy. */
+    private var isForking = false
+
+    /**
+     * Opens a copy of this conversation at [forkPlace] and leaves this one as
+     * it is ([ConversationFork]). The message it was forked before waits in
+     * the copy's box, as a draft of that pane. [onForked] gets the new pane.
+     */
+    fun fork(forkCut: ForkCut, forkPlace: ForkPlace, onForked: (ForkOutcome.Forked) -> Unit) {
+        val tmux = control
+        if (tmux == null) return reportNotice("Not connected to the host")
+        if (isForking) return
+        isForking = true
+        val timing = "fork:$hostId:$paneId"
+        org.attache.link.Timing.start(timing, "fork conversation")
+        org.attache.link.Timing.attr(timing, "place", forkPlace.name.lowercase())
+        org.attache.link.Timing.attr(timing, "cut", forkCut::class.simpleName.orEmpty())
+        reportNotice(COPYING)
+        viewModelScope.launch {
+            val outcome = try {
+                AttacheHost.fork(tmux, paneId, forkCut, forkPlace)
+            } catch (e: Exception) {
+                if (e is CancellationException) currentCoroutineContext().ensureActive()
+                Timber.w("fork failed: %s", e.message)
+                ConversationFork.parseOutcome(null)
+            } finally {
+                isForking = false
+            }
+            when (outcome) {
+                is ForkOutcome.Forked -> {
+                    org.attache.link.Timing.end(timing)
+                    _uiState.update { s -> if (s.notice == COPYING) s.copy(notice = null) else s }
+                    outcome.draftText?.let { Drafts.keep(hostId, outcome.paneId, it) }
+                    refreshAllAgents()
+                    onForked(outcome)
+                }
+
+                is ForkOutcome.NotForked -> {
+                    org.attache.link.Timing.fail(timing, outcome.noteText)
+                    reportNotice(outcome.noteText)
+                }
+            }
+        }
+    }
+
     /** Closes [agent]'s pane on the host, after the person confirmed it;
      * the switcher's list is read again. [onDone] gets whether tmux took it. */
     fun close(agent: AgentPane, onDone: (Boolean) -> Unit) {
@@ -1089,6 +1134,7 @@ class AgentChatViewModel @Inject constructor(
         private const val MIRROR_POLL_MS = 2_000L
         private const val WATCH_RETRY_MS = 3_000L
         private const val CONFIRM_MS = 15_000L
+        private const val COPYING = "Copying the conversation…"
 
         /** The agents attache-host reads conversations for. */
         private val FOLLOWED = setOf("claude", "agy")

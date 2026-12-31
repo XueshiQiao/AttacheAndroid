@@ -2448,6 +2448,20 @@
     <string name="chat_turn_requests_short" tools:ignore="PluralsCandidate">%1$d req</string>
     <!-- Chat mode, the action on a turn card that copies what the agent said in that turn. -->
     <string name="chat_turn_copy">Copy</string>
+    <!-- Chat mode, the action under a message and on a turn card that opens a copy of the conversation up to there, leaving the original as it is. A fork as in software. -->
+    <string name="chat_fork">Fork</string>
+    <!-- Chat mode, a place for the copy a fork makes: a new tmux window. -->
+    <string name="chat_fork_window">Fork to a new window</string>
+    <!-- Chat mode, a place for the copy a fork makes: a pane beside this one. -->
+    <string name="chat_fork_beside">Fork beside</string>
+    <!-- Chat mode, a place for the copy a fork makes: a pane below this one. -->
+    <string name="chat_fork_below">Fork below</string>
+    <!-- Chat mode, the line in a copy where it leaves its original; the placeholder is the original's title. -->
+    <string name="chat_forked_from">⑂ Forked from “%1$s”</string>
+    <!-- Chat mode: shown when the original of a copy is tapped and no window has it open. /resume is a command and stays as it is. -->
+    <string name="chat_fork_original_closed">The original is not open in any window; /resume lists it</string>
+    <!-- Chat mode: in place of the conversation of an agent nobody has said anything to yet. -->
+    <string name="chat_nothing_said">Nothing said yet. Type below.</string>
     <!-- Chat mode: shown briefly after the agent's words in a turn were copied (only on Android versions without their own clipboard notice). -->
     <string name="chat_turn_copied">Copied the turn\'s reply</string>
     <!-- Chat mode: accessibility label for tapping a turn card to open or close its numbers. -->
